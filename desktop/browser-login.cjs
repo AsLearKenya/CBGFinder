@@ -29,7 +29,7 @@ function createBrowserLogin({BrowserWindow,session,primary=new LoginService()}){
  }
  async function complete(context){
   const flow=find(context),url=new URL(flow.window.webContents.getURL());
-  if(url.origin!==ORIGIN)throw Error('请先在官方窗口完成登录及安全验证，再点击继续');
+  if(![ORIGIN,'https://xyq-web.cbg.163.com'].includes(url.origin))throw Error('请先在官方窗口完成登录及安全验证，再点击继续');
   // Read the official page's role data, not arbitrary form fields or verification answers.
   let html=await flow.window.webContents.executeJavaScript('document.documentElement.outerHTML');
   if(!/\bvar\s+RoleList\s*=/.test(html)){const cookies=await flow.session.cookies.get({url:ORIGIN});if(cookies.some(c=>c.name==='is_user_login'&&c.value==='1')){await flow.window.loadURL(ORIGIN+'/cgi-bin/login.py?'+new URLSearchParams({act:'show_role_select_page',serverid:String(context.server.id)}));html=await flow.window.webContents.executeJavaScript('document.documentElement.outerHTML');}}

@@ -1,6 +1,6 @@
 (function(root,factory){const api=factory(typeof module==='object'&&module.exports?require('./equipment-attribute-focus.js'):root.EquipmentAttributeFocus,typeof module==='object'&&module.exports?require('./equipment-openings.js'):root.EquipmentOpenings,typeof module==='object'&&module.exports?require('./lingshi.js'):root.Lingshi,typeof module==='object'&&module.exports?require('./pet-equipment-valuation.js'):root.PetEquipmentValuation);if(typeof module==='object'&&module.exports)module.exports=api;else root.EquipmentValuation=api;})(typeof globalThis==='object'?globalThis:this,function(AttributeFocus,EquipmentOpenings,Lingshi,PetValuation){
  'use strict';
- const COMPARISON_VERSION=45;
+ const COMPARISON_VERSION=48;
  const STORAGE_KEY='cbg:equipment-valuation:v1';
  const GEM_TYPES=Object.freeze({'1':{name:'红玛瑙',type:'4011'},'2':{name:'太阳石',type:'4002'},'3':{name:'舍利子',type:'4012'},'4':{name:'光芒石',type:'4004'},'5':{name:'月亮石',type:'4003'},'6':{name:'黑宝石',type:'4010'},'7':{name:'神秘石',type:null},'12':{name:'翡翠石',type:'4249'},'4006':{name:'红宝石',type:null},'4007':{name:'黄宝石',type:null},'4008':{name:'蓝宝石',type:null},'4009':{name:'绿宝石',type:null}});
  const MATERIALS=Object.freeze([...Object.entries(GEM_TYPES).filter(([,gem])=>gem.type!==null).map(([gemId,gem])=>({id:gemId,...gem,family:'gem'})),{id:'starlight',name:'星辉石',type:'4244',family:'starlight'},{id:'dust',name:'五色灵尘',type:'61719',family:'dust'},...Lingshi.CLOCK_TYPES,...PetValuation.MATERIALS]);
@@ -28,13 +28,27 @@
   const custom=entry?.custom?.[material.id]||{},market=entry?.quotes?.[material.id]||{},valid=q=>Number.isSafeInteger(q?.priceCents)&&q.priceCents>0;
   if(valid(custom[grade]))return {...custom[grade],grade,source:'custom',basisGrade:grade,serverId:String(entry.serverId)};
   if(material.family==='point')return valid(market[grade])?{...market[grade],grade,source:'market',basisGrade:grade,serverId:String(entry.serverId)}:null;
-  const reliable=Object.entries(market).filter(([g,q])=>valid(q)&&Number(g)>=1&&Number(g)<=(materialMaxGrade(material))&&q.priceCents>1000).map(([g,q])=>({...q,grade:Number(g),source:'market'}));
-  const floorLimited=valid(market[grade])&&market[grade].floorLimited!==false&&market[grade].priceCents<=1000;
-  if((marketGrades(material).includes(grade)||material.family==='clock')&&valid(market[grade])&&!floorLimited)return {...market[grade],grade,source:'market',basisGrade:grade,serverId:String(entry.serverId)};
-  if(!['clock','starlight'].includes(material.family)&&marketGrades(material).includes(grade)&&!floorLimited)return null;
-  const candidates=floorLimited?reliable.sort((a,b)=>a.grade-b.grade):[...reliable,...Object.entries(custom).filter(([g,q])=>valid(q)&&Number(g)>=1&&Number(g)<=(materialMaxGrade(material))).map(([g,q])=>({...q,grade:Number(g),source:'custom'}))].sort((a,b)=>Math.abs(a.grade-grade)-Math.abs(b.grade-grade)||Number(b.source==='custom')-Number(a.source==='custom')||a.grade-b.grade);
-  if(!candidates.length)return null;const base=candidates[0];
-  return {grade,priceCents:Math.max(1,Math.round(materialPrice(material,grade,base))),serverId:String(entry.serverId),source:'computed',basisGrade:base.grade,basisSource:base.source,floorAdjusted:floorLimited,missingMarketFallback:material.family==='starlight'&&marketGrades(material).includes(grade)&&!valid(market[grade]),at:base.at};
+  const max=materialMaxGrade(material),prices=new Map(),pending=new Map();
+  const isFloor=q=>q.floorLimited!==false&&q.priceCents<=1000;
+  const record=(g,q,source)=>({...q,grade:g,source,basisGrade:g,serverId:String(entry.serverId)});
+  for(const [key,q] of Object.entries(market)){
+   const g=Number(key);if(!Number.isInteger(g)||g<1||g>max||!valid(q))continue;
+   if(isFloor(q))pending.set(g,q);else prices.set(g,record(g,q,'market'));
+  }
+  for(const [key,q] of Object.entries(custom)){
+   const g=Number(key);if(!Number.isInteger(g)||g<1||g>max||!valid(q))continue;
+   pending.delete(g);prices.set(g,record(g,q,'custom'));
+  }
+  const nearest=g=>[...prices.values()].sort((a,b)=>Math.abs(a.grade-g)-Math.abs(b.grade-g)||Number(b.source==='custom')-Number(a.source==='custom')||a.grade-b.grade)[0];
+  const computed=(g,base,floorAdjusted=false)=>({grade:g,priceCents:Math.max(1,Math.round(materialPrice(material,g,base))),serverId:String(entry.serverId),source:'computed',basisGrade:base.grade,basisSource:base.source,floorAdjusted,missingMarketFallback:marketGrades(material).includes(g)&&!valid(market[g]),at:base.at});
+  // Resolve floor quotes outward from known prices. Each corrected/confirmed
+  // neighboring grade then becomes the closest basis for the next grade.
+  while(pending.size&&prices.size){
+   const [g,q]=[...pending].sort(([a],[b])=>Math.abs(nearest(a).grade-a)-Math.abs(nearest(b).grade-b)||b-a)[0],base=nearest(g),price=computed(g,base,true);
+   prices.set(g,price.priceCents>=q.priceCents?{...record(g,q,'market'),floorAdjusted:false}:price);pending.delete(g);
+  }
+  if(prices.has(grade))return prices.get(grade);
+  const base=nearest(grade);return base?computed(grade,base):null;
  }
  const PHYSICAL_POWER_SPLIT=60; // Query partition only; larger values use an overflow query.
  const WEAPON_GROUPS=[['14','6'],['4','10'],['15','53','91'],['14','4','6','10','15','53','91','7','8','9','11','12','13','52','54','72','73','74']];

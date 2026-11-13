@@ -8,6 +8,9 @@ const DEFAULT_PAGE='https://xyq.cbg.163.com/cgi-bin/equipquery.py?act=show_overa
 function officialUserAgent(value){return String(value).replace(/[^\x20-\x7e]+/g,'CBG-Finder');}
 function pageFor(url,referer){
  const target=new URL(url),type=target.searchParams.get('search_type');
+ // The legacy recommendation landing page redirects to the new SPA. Collection
+ // still uses the legacy JSON endpoint, so prepare a stable same-origin document.
+ if(target.pathname==='/cgi-bin/userinfo.py'&&['ajax_add_collect','ajax_del_collect'].includes(target.searchParams.get('act')))return DEFAULT_PAGE;
  const pages={overall_search_pet:'https://xyq.cbg.163.com/cgi-bin/equipquery.py?act=show_overall_search_pet',overall_search_equip:DEFAULT_PAGE,overall_search_lingshi:'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_overall_search_lingshi',yupo_search:'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_overall_search_yupo',overall_search_pet_equip:'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_pet_equip_search_form',overall_search_role:'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_search_role_form'};
  if(pages[type])return pages[type];
  try{const candidate=new URL(referer);if(candidate.origin==='https://xyq.cbg.163.com'&&['/cgi-bin/equipquery.py','/cgi-bin/xyq_overall_search.py','/cgi-bin/query.py'].includes(candidate.pathname))return candidate.href;}catch{}
@@ -74,7 +77,7 @@ function createOfficialClient({BrowserWindow,session,roles,delay=wait,now=Date.n
   try{return await Promise.race([flight.promise,new Promise((_,reject)=>{
    timer=setTimeout(()=>reject(Error('官方页面仍在加载，请稍后重试')),pageLoadTimeoutMs);
    if(signal){abort=()=>reject(signal.reason||Error('请求已取消'));signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();}
-  })]);}finally{clearTimeout(timer);if(abort)signal.removeEventListener('abort',abort);}
+  })]);}catch(error){if(error.code==='ERR_ABORTED'||error.errno===-3||/ERR_ABORTED\s*\(-3\)/.test(error.message||''))throw Object.assign(Error('官方页面跳转被中断（ERR_ABORTED），请重试；如仍失败，请在角色管理中完成安全验证'),{code:'OFFICIAL_NAVIGATION_ABORTED'});throw error;}finally{clearTimeout(timer);if(abort)signal.removeEventListener('abort',abort);}
  }
  async function acquire(roleId,{signal}={}){
   const role=await roles.get(roleId),worker=workerFor(roleId),version=role.cookieVersion||0;
@@ -97,7 +100,7 @@ function createOfficialClient({BrowserWindow,session,roles,delay=wait,now=Date.n
    const clear=()=>{if(worker.loading===flight)worker.loading=null;};flight.promise.then(clear,clear);
    await awaitNavigation(flight,signal);
    signal?.throwIfAborted();
-   const actual=worker.window.webContents.getURL();if(new URL(actual).origin!=='https://xyq.cbg.163.com')throw Error('官方页面已跳转，请在当前会话中处理登录状态');
+   const actual=worker.window.webContents.getURL();if(new URL(actual).origin!=='https://xyq.cbg.163.com')throw Object.assign(Error('官方页面已跳转，请在当前会话中处理登录状态'),{officialResponse:{status:0,status_code:'MIBAO_AUTH',msg:'官方页面已跳转，请在当前会话中完成登录或安全验证'}});
    if(!jsonp){worker.page=actual===page?page:null;return;}
    for(let poll=0;poll<9;poll++){
     signal?.throwIfAborted();state=await worker.window.webContents.executeJavaScript(pageStateScript());
@@ -127,6 +130,9 @@ function createOfficialClient({BrowserWindow,session,roles,delay=wait,now=Date.n
     const result=await Promise.race([pending,new Promise((_,reject)=>{if(signal){abort=()=>{void current.window.webContents.executeJavaScript(`window.__cbgOfficialRequests?.get(${JSON.stringify(id)})?.()`).catch(()=>{});reject(signal.reason||Error('请求已取消'));};signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();}})]);
     signal?.throwIfAborted();
     if((result.bytes?.length||result.body?.length||0)>3000000)throw Error('官网响应过大');
+    const securityBody=result.body||(result.bytes?new TextDecoder().decode(new Uint8Array(result.bytes)): '');let restriction=inferredAccountSecurity(securityBody);
+    try{const data=JSON.parse(securityBody);if(data.status_code==='ACCOUNT_RESTRICTED'||data.code==='ACCOUNT_RESTRICTED')restriction={status_code:'ACCOUNT_RESTRICTED',msg:String(data.msg||data.message||'官网限制该账号')};}catch{}
+    if(restriction?.status_code==='ACCOUNT_RESTRICTED')await roles.requireVerification?.(roleId,restriction.msg+' · ACCOUNT_RESTRICTED');
     if(search&&result.body){let data;try{data=JSON.parse(result.body);}catch{}const inferred=data&&String(data.status_code||data.code||'')==='ERR'&&inferredAccountSecurity(data.msg||data.message);if(inferred)return new Response(JSON.stringify(inferred),{status:200,headers:{'content-type':'application/json; charset=UTF-8'}});if(data&&String(data.status_code||data.code||'')==='ERR'&&/系统繁忙|系统忙/.test(String(data.msg||data.message||''))){current.cooldown={until:now()+30000,message:String(data.msg||data.message)};throw Object.assign(Error(current.cooldown.message+'；已暂停该角色搜索，请 30 秒后重试'),{code:'OFFICIAL_TEMPORARILY_UNAVAILABLE',retryAfterSeconds:30});}}
     return new Response(result.bytes?new Uint8Array(result.bytes):result.body,{status:result.status,headers:result.headers});
    }catch(error){

@@ -2,9 +2,9 @@
 const crypto=require('node:crypto');
 const AUTH_URL='https://xyq.cbg.163.com/cgi-bin/login.py?act=show_mbauth';
 const SEARCH_URL='https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_search_role_form';
-const COOKIE_DOMAINS=new Set(['163.com','cbg.163.com','xyq.cbg.163.com','reg.163.com','dl.reg.163.com']);
+const COOKIE_DOMAINS=new Set(['163.com','cbg.163.com','xyq.cbg.163.com','xyq-web.cbg.163.com','reg.163.com','dl.reg.163.com']);
 function domain(value){return String(value||'').replace(/^\./,'').toLowerCase();}
-function allowedUrl(value){try{const u=new URL(value);return u.protocol==='https:'&&['xyq.cbg.163.com','xyq-m.cbg.163.com','cbg.163.com','reg.163.com','dl.reg.163.com','mkey.163.com','epay.163.com'].includes(u.hostname)&&!u.username&&!u.password;}catch{return false;}}
+function allowedUrl(value){try{const u=new URL(value);return u.protocol==='https:'&&['xyq.cbg.163.com','xyq-web.cbg.163.com','xyq-m.cbg.163.com','cbg.163.com','reg.163.com','dl.reg.163.com','mkey.163.com','epay.163.com'].includes(u.hostname)&&!u.username&&!u.password;}catch{return false;}}
 function seedCookie(row,now=Date.now()){
  const host=domain(row.domain);if(!COOKIE_DOMAINS.has(host))return null;
  if(Number.isFinite(row.expires)&&row.expires<=now)return null;
@@ -31,7 +31,7 @@ function createVerificationWindows({BrowserWindow,session,roles,server,officialC
  const flows=new Map();
  async function finish(flow){
   if(flow.finishing)return flow.finishing;
-  flow.finishing=(async()=>{try{await roles.importBrowserSession(flow.roleId,{version:flow.version,cookies:savedCookies(await flow.session.cookies.get({}))});if(flow.shared)officialClient.adoptVersion(flow.roleId,(await roles.get(flow.roleId)).cookieVersion||0);return {ok:true};}catch(error){if(flow.shared)officialClient.invalidate(flow.roleId);throw error;}finally{flows.delete(flow.roleId);server.endBrowserVerification(flow.roleId);if(flow.shared){officialClient.setInteractive?.(flow.roleId,false);flow.window.removeListener('close',flow.onClose);if(!flow.window.isDestroyed())flow.window.hide();}else{if(!flow.window.isDestroyed())flow.window.destroy();await flow.session.clearStorageData().catch(()=>{});}}})();return flow.finishing;
+  flow.finishing=(async()=>{try{await roles.importBrowserSession(flow.roleId,{version:flow.version,cookies:savedCookies(await flow.session.cookies.get({}))});if(flow.shared)officialClient.adoptVersion(flow.roleId,(await roles.get(flow.roleId)).cookieVersion||0);flow.allowCollectionRetry=(await roles.get(flow.roleId)).collectionOnly===true;return {ok:true};}catch(error){if(flow.shared)officialClient.invalidate(flow.roleId);throw error;}finally{flows.delete(flow.roleId);server.endBrowserVerification(flow.roleId,{allowCollectionRetry:flow.allowCollectionRetry===true});if(flow.shared){officialClient.setInteractive?.(flow.roleId,false);flow.window.removeListener('close',flow.onClose);if(!flow.window.isDestroyed())flow.window.hide();}else{if(!flow.window.isDestroyed())flow.window.destroy();await flow.session.clearStorageData().catch(()=>{});}}})();return flow.finishing;
  }
  async function open(input){
   const roleId=input?.roleId;if(typeof roleId!=='string'||!roleId)throw Error('请选择角色');
@@ -51,7 +51,7 @@ function createVerificationWindows({BrowserWindow,session,roles,server,officialC
    const role=await roles.get(roleId),boundServer=role.server||{};
    const loginUrl='https://xyq.cbg.163.com/cgi-bin/show_login.py?'+new URLSearchParams({act:'show_login',server_id:String(boundServer.id||''),server_name:boundServer.name||'',area_id:String(boundServer.regionId||''),area_name:boundServer.region||'',return_url:returnUrl});
    if(!child)child=new BrowserWindow({title:'官方安全验证 · 当前角色会话',width:1000,height:800,minWidth:520,minHeight:600,show:false,webPreferences:{session:browserSession,nodeIntegration:false,contextIsolation:true,sandbox:true,webSecurity:true}});
-   flow={roleId,version:snapshot.version,session:browserSession,window:child,shared:!!officialClient,returnUrl,loginUrl,kind:input.kind==='account'?'account':'search'};flows.set(roleId,flow);
+   flow={roleId,version:snapshot.version,session:browserSession,window:child,shared:!!officialClient,returnUrl,loginUrl,kind:input.kind==='login'?'login':input.kind==='account'?'account':'search'};flows.set(roleId,flow);
    if(!officialClient){const guard=(event,url)=>{if(!allowedUrl(url))event.preventDefault();};
     child.webContents.on('will-navigate',guard);child.webContents.on('will-redirect',guard);
     child.webContents.setWindowOpenHandler(({url})=>{if(allowedUrl(url))void child.loadURL(url).catch(()=>{});return {action:'deny'};});}

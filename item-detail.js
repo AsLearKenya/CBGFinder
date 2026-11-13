@@ -69,7 +69,7 @@ function parseDetail(html){
  const loreMatch=!pet&&html.match(/\bvar\s+client_equip_desc\s*=\s*("(?:[^"\\]|\\.)*")\s*;/);
  let lore='';if(loreMatch){try{lore=JSON.parse(loreMatch[1]);}catch{}}
  const listing={};
- for(const key of ['is_split_main_role','is_split_independent_role','accept_bargain','kindid','equip_type','server_name','area_name','game_ordersn','order_sn','expire_time','onsale_expire_time_desc','cross_server_poundage','cross_server_poundage_discount','gem_level','jinglian_level','repair_fail','hole_num','all_damage','init_damage','init_damage_raw','shanghai','mingzhong','init_wakan','all_wakan','init_defense','init_hp','init_dex','gem_value','special_skill','special_effect','suit_effect']){const value=field(key);if(value!=='')listing[key]=value;}
+ for(const key of ['is_split_main_role','is_split_independent_role','accept_bargain','kindid','equip_type','server_name','area_name','game_ordersn','order_sn','collect_num','expire_time','onsale_expire_time_desc','cross_server_poundage','cross_server_poundage_discount','gem_level','jinglian_level','repair_fail','hole_num','all_damage','init_damage','init_damage_raw','shanghai','mingzhong','init_wakan','all_wakan','init_defense','init_hp','init_dex','gem_value','special_skill','special_effect','suit_effect']){const value=field(key);if(value!=='')listing[key]=value;}
  // EquipInfo describes the advertised item; ServerInfo/login cookies describe the viewer.
  const advertised=html.match(/\bvar\s+EquipInfo\s*=\s*\{([\s\S]*?)\n\};/)?.[1]||'',advertisedEid=readField(advertised,'eid'),advertisedServer=readField(advertised,'server_id');
  if(advertisedEid&&advertisedEid===field('eid')&&String(advertisedServer)===String(field('server_id')||field('serverid'))){

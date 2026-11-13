@@ -1,4 +1,5 @@
 'use strict';
+const {inferredAccountSecurity}=require('./auth/account-security.cjs');
 function createCollectionHandler({roles,gate,fetch,officialFetch=(roleId,url,options)=>fetch(url,options),isCaptcha,isExpired}){
  const pending=new Set();
  return async(input,{userAgent='Mozilla/5.0'}={})=>{
@@ -14,6 +15,9 @@ function createCollectionHandler({roles,gate,fetch,officialFetch=(roleId,url,opt
     const bytes=await response.arrayBuffer();if(bytes.byteLength>262144)throw Error('收藏接口响应异常');
     const body=new TextDecoder(/charset=gb/i.test(response.headers.get('content-type')||'')?'gb18030':'utf-8').decode(bytes);
     if(isCaptcha(body)){const message='官网要求验证码，已暂停该角色的请求，请完成安全验证后再收藏';gate.block(input.roleId,message);throw Error(message);}
+    let security;try{const data=JSON.parse(body),code=String(data.status_code||data.code||'');if(['MIBAO_AUTH','OTP_AUTH','ACCOUNT_RESTRICTED'].includes(code))security={...data,status_code:code};}catch{}
+    security??=inferredAccountSecurity(body);
+    if(security){const message=String(security.msg||security.message||'官网需要处理账号安全状态')+' · '+security.status_code;gate.block(input.roleId,message);throw Error(message);}
     if(response.status===429){const message='官网返回请求过于频繁，已暂停该角色的请求，请稍后处理';gate.block(input.roleId,message);throw Error(message);}
     return {body,status:response.status};
    },{signal});

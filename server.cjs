@@ -158,15 +158,20 @@ function createServer({upstreamFetch=globalThis.fetch,officialFetch=(roleId,url,
    if(checkingVerification){checkingRoleId=task.roleId;input.planIndex=0;input.page=1;if(roleManager.verifying?.has(task.roleId))throw Error('请先关闭正在进行的验证窗口');const previous=verificationCheckTimes.get(task.roleId);if(previous!==undefined&&Date.now()-previous<30000)throw Error('已检查过该角色，请30秒后再试');verificationCheckTimes.set(task.roleId,Date.now());}
    if(typeof task.roleId!=='string'||!task.roleId)throw Error('请先为任务绑定角色');
    if(typeof task.id!=='string'||!task.id)throw Error('任务编号无效');
-   if(roleManager.get&&(await roleManager.get(task.roleId))?.collectionOnly)throw Error('仅用于收藏的角色不能搜索或绑定任务');
+   const searchRole=roleManager.get?await roleManager.get(task.roleId):null;
+   if(searchRole?.collectionOnly)throw Error('仅用于收藏的角色不能搜索或绑定任务');
    const requestKey=JSON.stringify([task.id,input.planIndex]);
    if(activeRequests.has(requestKey)){send(res,409,'该任务已有搜索请求正在执行');return;}
    activeTaskId=requestKey;activeRequests.add(activeTaskId);
    if(!Number.isInteger(input.planIndex)||input.planIndex<0||input.planIndex>=plans.length)throw Error('搜索分组无效');
-   const url=requestUrl(pagePlan(plans[input.planIndex],input.page===undefined?1:input.page));
+   const searchPlan=pagePlan(plans[input.planIndex],input.page===undefined?1:input.page);
+   // Full-market source scope and the buyer's server are separate official parameters.
+   // Resolve the buyer from the bound role, never from client-supplied task fields.
+   if(!searchPlan.server.id&&/^[1-9]\d*$/.test(String(searchRole?.server?.id||'')))searchPlan.params.cross_buy_serverid=String(searchRole.server.id);
+   const url=requestUrl(searchPlan);
    const fetchPage=async(session)=>requestGate[checkingVerification?'probe':'run'](task.roleId,async()=>{
     controller.signal.throwIfAborted();
-    if(session&&roleManager.cookieSnapshot)Object.assign(session,await roleManager.cookieSnapshot(task.roleId,url,{signal:controller.signal}));
+    if(session&&roleManager.cookieSnapshot)Object.assign(session,await roleManager.cookieSnapshot(task.roleId,url,{signal:controller.signal,allowRestricted:checkingVerification}));
     const cookie=session?.cookie||await roleManager.cookie(task.roleId,url);
     const headers={Accept:'*/*','Accept-Language':'zh-CN,zh;q=0.9',Referer:task.category==='上古玉魄'?'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_overall_search_yupo':task.category==='灵饰'?'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_overall_search_lingshi':task.category==='召唤兽装备'?'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_pet_equip_search_form':task.category==='角色'?'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py':task.category==='召唤兽'?REFERER.replace('search_equip','search_pet'):REFERER,'User-Agent':req.headers['user-agent']||'Mozilla/5.0',Cookie:cookie};
     const upstream=await officialFetch(task.roleId,url,{method:'GET',headers,redirect:'error',signal:controller.signal});
@@ -178,7 +183,7 @@ function createServer({upstreamFetch=globalThis.fetch,officialFetch=(roleId,url,
     return {status:upstream.status,body};
    },{signal:controller.signal,taskId:task.id});
    let response,refreshed=false;
-   if(roleManager.request){const result=await roleManager.request(task.roleId,url,fetchPage,{taskId:task.id,signal:controller.signal,isExpired:value=>isSessionTimeout(value.body.toString('utf8'),value.status)});response=result.response;refreshed=result.refreshed;}
+   if(roleManager.request){const result=await roleManager.request(task.roleId,url,fetchPage,{taskId:task.id,signal:controller.signal,allowRestricted:checkingVerification,isExpired:value=>isSessionTimeout(value.body.toString('utf8'),value.status)});response=result.response;refreshed=result.refreshed;}
    else response=await fetchPage();
    if(!roleManager.request&&isSessionTimeout(response.body.toString('utf8'),response.status)){
     try{await roleManager.refresh(task.roleId,task.id);}catch(error){if(!res.destroyed)json(res,502,{code:'COOKIE_REFRESH_FAILED',message:'角色会话刷新失败：'+error.message},{'X-Cbg-Fatal':'1'});return;}
@@ -190,7 +195,7 @@ function createServer({upstreamFetch=globalThis.fetch,officialFetch=(roleId,url,
     await roleManager.event('cookie_retry_success',task.roleId,task.id,'会话刷新后已重试当前页');
    }
    if(res.destroyed)return;
-   if(checkingVerification){if(response.status!==200)throw Error('官网请求失败：HTTP '+response.status);const parsed=require('./search-results.js').parseResponse(response.body.toString('utf8'));requestGate.resume(task.roleId);if(roleManager.event)await roleManager.event('verification_check_success',task.roleId,task.id,'实际请求已恢复，不再需要验证');const role=roleManager.public&&roleManager.get?roleManager.public(await roleManager.get(task.roleId)):null;json(res,200,{available:true,requiresVerification:false,role:role?{...role,requestQueue:requestGate.snapshot(task.roleId)}:null});return;}
+   if(checkingVerification){if(response.status!==200)throw Error('官网请求失败：HTTP '+response.status);const parsed=require('./search-results.js').parseResponse(response.body.toString('utf8'));await roleManager.confirmAvailable?.(task.roleId);requestGate.resume(task.roleId);if(roleManager.event)await roleManager.event('verification_check_success',task.roleId,task.id,'实际请求已恢复，不再需要验证');const role=roleManager.public&&roleManager.get?roleManager.public(await roleManager.get(task.roleId)):null;json(res,200,{available:true,requiresVerification:false,role:role?{...role,requestQueue:requestGate.snapshot(task.roleId)}:null});return;}
    send(res,200,response.body,{'X-Upstream-Status':String(response.status),'X-Cbg-Request-Url':url,'X-Session-Refreshed':refreshed?'1':'0'});
   }catch(error){if(!res.destroyed&&checkingVerification){const inferred=inferredAccountSecurity(error.message);if(inferred)error.message=inferred.msg+' · MIBAO_AUTH';const code=error.message.match(/MIBAO_AUTH|OTP_AUTH|ACCOUNT_RESTRICTED/)?.[0]||'';if(code)requestGate.block(checkingRoleId,error.message);json(res,200,{available:false,requiresVerification:/官网要求验证码/.test(error.message),requiresAccountSecurity:Boolean(code),code,message:error.message});return;}if(!res.destroyed){const unavailable=['OFFICIAL_PAGE_UNAVAILABLE','OFFICIAL_TEMPORARILY_UNAVAILABLE'].includes(error.code);json(res,error.name==='AbortError'?504:unavailable?503:400,{...(unavailable?{code:error.code,retryAfterSeconds:error.retryAfterSeconds||30}:{}),message:error.name==='AbortError'?'搜索请求超时或已取消':error.message},{'X-Cbg-Fatal':'1',...(unavailable?{'Retry-After':String(error.retryAfterSeconds||30)}:{})});}}
   finally{clearTimeout(timeout);if(activeTaskId!==null)activeRequests.delete(activeTaskId);}
@@ -204,9 +209,9 @@ function createServer({upstreamFetch=globalThis.fetch,officialFetch=(roleId,url,
   roleManager.verifying?.add(roleId);const previous=requestGate.snapshot(roleId).blocked;requestGate.block(roleId,'官方验证窗口已打开，请在窗口中完成验证');
   try{const role=await roleManager.get(roleId);if(browserVerifications.has(roleId))throw Error('该角色已有验证窗口');browserVerifications.set(roleId,previous);return {version:role.cookieVersion||0,cookies:role.cookies.map(c=>({...c}))};}catch(error){roleManager.verifying?.delete(roleId);if(previous)requestGate.block(roleId,previous);else requestGate.resume(roleId);throw error;}
  };
- server.endBrowserVerification=roleId=>{
+ server.endBrowserVerification=(roleId,{allowCollectionRetry=false}={})=>{
   if(!browserVerifications.has(roleId))return;const previous=browserVerifications.get(roleId);browserVerifications.delete(roleId);roleManager.verifying?.delete(roleId);verificationCheckTimes.delete(roleId);
-  requestGate.block(roleId,previous||'官方验证窗口已关闭，请尝试请求确认验证状态');
+  if(allowCollectionRetry)requestGate.resume(roleId);else requestGate.block(roleId,previous||'官方验证窗口已关闭，请尝试请求确认验证状态');
  };
  server.isVerificationWindowUrl=value=>{try{const url=new URL(value),address=widgetServer?.address();return !!address&&url.origin===`http://127.0.0.1:${address.port}`&&url.pathname==='/verification.html'&&!url.search&&[...verification.flows.keys()].some(id=>url.hash==='#'+id);}catch{return false;}};
  return server;

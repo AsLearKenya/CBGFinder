@@ -17,7 +17,7 @@ async function estimateListingLink(fields,{refreshToken}={}){
  try{
   const detail=await EquipmentDisclosure.loadDetail({roleId:s.roleId,...identity});controller.signal.throwIfAborted();
   if(!['装备','角色','灵饰','上古玉魄','召唤兽装备'].includes(detail.category))throw Error('目前支持装备、灵饰、上古玉魄、召唤兽装备和角色估价');
-  const task={id:'link-estimate:'+crypto.randomUUID(),name:'链接估价',category:detail.category,roleId:s.roleId,valuationEnabled:true,servers:[],equipmentFilters:{},roleFilters:{},lingshiFilters:{},yupoFilters:{},petEquipmentFilters:{}};
+  const task={id:'link-estimate:'+crypto.randomUUID(),name:'链接估价',valuationSource:'link',category:detail.category,roleId:s.roleId,valuationEnabled:true,servers:[],equipmentFilters:{},roleFilters:{},lingshiFilters:{},yupoFilters:{},petEquipmentFilters:{}};
   const item=LinkValuation.item(detail,identity,{taskId:task.id,config:autoSearchConfig||{},serverName:valuationServerName(identity.serverId)});
   task.equipmentFilters=detail.category==='装备'?LinkValuation.filters(item):{};s.task=task;s.run={items:[item]};s.detail=detail;
   if(detail.category==='角色'){
