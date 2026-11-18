@@ -126,10 +126,10 @@ async function checkSavedVerificationStates(){
 }
 function roleRecoveryMessage(roleId){
  const role=availableRoles.find(role=>role.id===roleId);
- return [...new Set([role?.requestQueue?.blocked,role?.lastError,...state.tasks.filter(peer=>peer.roleId===roleId).map(peer=>peer.lastError)].filter(Boolean))].join(' ');
+ return [...new Set([role?.requestQueue?.blocked,role?.lastError,...state.tasks.filter(peer=>peer.roleId===roleId).map(peer=>peer.lastError)].filter(message=>message&&(!/ERR_ABORTED|OFFICIAL_NAVIGATION_ABORTED/.test(message)||/MIBAO_AUTH|OTP_AUTH|CAPTCHA_AUTH|ACCOUNT_RESTRICTED|保护性冻结/.test(message))))].join(' ');
 }
 function taskNeedsAccountSecurity(task){return /MIBAO_AUTH|OTP_AUTH|ACCOUNT_RESTRICTED|保护性冻结|账号冻结|帐号冻结/.test(roleRecoveryMessage(task.roleId));}
-function taskNeedsVerification(task){if(taskNeedsAccountSecurity(task))return false;return /CAPTCHA_AUTH|验证码|官方验证窗口|安全验证|登录超时|登录已过期|登录状态已失效|官方页面已跳转|官方页面跳转被中断/.test(roleRecoveryMessage(task.roleId));}
+function taskNeedsVerification(task){if(taskNeedsAccountSecurity(task))return false;return /CAPTCHA_AUTH|验证码|官方验证窗口|安全验证|登录超时|登录已过期|登录状态已失效|官方页面已跳转/.test(roleRecoveryMessage(task.roleId));}
 function taskVerificationUrl(task){
  const url=new URL(['角色','召唤兽装备','灵饰','上古玉魄'].includes(task.category)?'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py':'https://xyq.cbg.163.com/cgi-bin/equipquery.py');
  url.searchParams.set('act',task.category==='上古玉魄'?'show_overall_search_yupo':task.category==='灵饰'?'show_overall_search_lingshi':task.category==='召唤兽装备'?'show_pet_equip_search_form':task.category==='角色'?'show_search_role_form':task.category==='召唤兽'?'show_overall_search_pet':'show_overall_search_equip');

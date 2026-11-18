@@ -24,7 +24,7 @@ function createLibrary(file,now=Date.now){
  const key=(task,buyer)=>JSON.stringify([task.id,task.roleId,buyer,task.category,task.equipmentFilters||task.lingshiFilters||task.yupoFilters||task.petEquipmentFilters||{}]);
  async function load(){if(!loaded)loaded=(async()=>{if(!file)return;try{const saved=JSON.parse(await fs.readFile(file,'utf8'));if(saved.version===1)for(const [id,rows] of saved.pools||[])pools.set(id,new Map(rows.filter(([,r])=>now()-r.at<ttl)));}catch(e){if(e.code!=='ENOENT')throw e;}})();await loaded;}
  async function open(task,buyer,seeds=[]){await load();const id=key(task,buyer);if(!pools.has(id))pools.set(id,new Map());const pool=pools.get(id);for(const [id,r] of pool)if(now()-r.at>=ttl)pool.delete(id);
-  const add=(items,local=false)=>{for(const item of items)if(item?.id){const old=pool.get(item.id);pool.set(item.id,{item,at:now(),local:local||old?.local||false});}};
+  const add=(items,local=false)=>{for(const item of items)if(item?.id&&!item.attributeValuation){const old=pool.get(item.id);pool.set(item.id,{item,at:now(),local:local||old?.local||false});}};
   add(seeds,task.servers?.length>0);
   return {rows:()=>[...pool.values()].map(r=>r.item),localIds:()=>[...pool].filter(([,r])=>r.local).map(([id])=>id),add};
  }

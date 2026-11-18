@@ -13,6 +13,8 @@ function pageFor(url,referer){
  if(target.pathname==='/cgi-bin/userinfo.py'&&['ajax_add_collect','ajax_del_collect'].includes(target.searchParams.get('act')))return DEFAULT_PAGE;
  const pages={overall_search_pet:'https://xyq.cbg.163.com/cgi-bin/equipquery.py?act=show_overall_search_pet',overall_search_equip:DEFAULT_PAGE,overall_search_lingshi:'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_overall_search_lingshi',yupo_search:'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_overall_search_yupo',overall_search_pet_equip:'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_pet_equip_search_form',overall_search_role:'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_search_role_form'};
  if(pages[type])return pages[type];
+ // Material landing pages can redirect to the new SPA, which has no legacy JSONP adapter.
+ if(['search_stone','search_material','search_jl_stone'].includes(type))return DEFAULT_PAGE;
  try{const candidate=new URL(referer);if(candidate.origin==='https://xyq.cbg.163.com'&&['/cgi-bin/equipquery.py','/cgi-bin/xyq_overall_search.py','/cgi-bin/query.py'].includes(candidate.pathname))return candidate.href;}catch{}
  return DEFAULT_PAGE;
 }
@@ -77,7 +79,7 @@ function createOfficialClient({BrowserWindow,session,roles,delay=wait,now=Date.n
   try{return await Promise.race([flight.promise,new Promise((_,reject)=>{
    timer=setTimeout(()=>reject(Error('官方页面仍在加载，请稍后重试')),pageLoadTimeoutMs);
    if(signal){abort=()=>reject(signal.reason||Error('请求已取消'));signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();}
-  })]);}catch(error){if(error.code==='ERR_ABORTED'||error.errno===-3||/ERR_ABORTED\s*\(-3\)/.test(error.message||''))throw Object.assign(Error('官方页面跳转被中断（ERR_ABORTED），请重试；如仍失败，请在角色管理中完成安全验证'),{code:'OFFICIAL_NAVIGATION_ABORTED'});throw error;}finally{clearTimeout(timer);if(abort)signal.removeEventListener('abort',abort);}
+  })]);}catch(error){if(error.code==='ERR_ABORTED'||error.errno===-3||/ERR_ABORTED\s*\(-3\)/.test(error.message||''))throw Object.assign(Error('官方页面导航中断（ERR_ABORTED），请稍后重试；尚未确认需要安全验证'),{code:'OFFICIAL_NAVIGATION_ABORTED'});throw error;}finally{clearTimeout(timer);if(abort)signal.removeEventListener('abort',abort);}
  }
  async function acquire(roleId,{signal}={}){
   const role=await roles.get(roleId),worker=workerFor(roleId),version=role.cookieVersion||0;
@@ -98,7 +100,24 @@ function createOfficialClient({BrowserWindow,session,roles,delay=wait,now=Date.n
    signal?.throwIfAborted();worker.page=null;
    const flight={promise:worker.window.loadURL(page)};worker.loading=flight;
    const clear=()=>{if(worker.loading===flight)worker.loading=null;};flight.promise.then(clear,clear);
-   await awaitNavigation(flight,signal);
+   try{await awaitNavigation(flight,signal);}catch(error){
+    if(error.code!=='OFFICIAL_NAVIGATION_ABORTED'||signal?.aborted)throw error;
+    // Chromium may abort the original load when another navigation commits.
+    // Inspect that document without reloading or touching the role's cookies.
+    let recovered=false;
+    for(let poll=0;poll<9;poll++){
+     signal?.throwIfAborted();
+     const current=worker.window.webContents,actual=current.getURL();let state;
+     try{if(allowedUrl(actual))state=await current.executeJavaScript(pageStateScript());}catch{}
+     const location=actual?new URL(actual):null,account=location?.pathname==='/cgi-bin/login.py'&&location.searchParams.get('act')==='show_mbauth';
+     const code=state?.security||(account?'MIBAO_AUTH':state?.login?'LOGIN_TIMEOUT':state?.captcha?'CAPTCHA_AUTH':'');
+     if(code)throw Object.assign(Error('官方页面需要处理登录或安全验证'),{officialResponse:{status:0,status_code:code,msg:code==='LOGIN_TIMEOUT'?'登录状态已失效':code==='CAPTCHA_AUTH'?'官网需要验证码':'官网需要账号安全验证'}});
+     if(location?.origin==='https://xyq.cbg.163.com'&&state?.ready&&!current.isLoadingMainFrame?.()){recovered=true;break;}
+     if(!current.isLoadingMainFrame?.())break;
+     await delay(250,signal);
+    }
+    if(!recovered)throw error;
+   }
    signal?.throwIfAborted();
    const actual=worker.window.webContents.getURL();if(new URL(actual).origin!=='https://xyq.cbg.163.com')throw Object.assign(Error('官方页面已跳转，请在当前会话中处理登录状态'),{officialResponse:{status:0,status_code:'MIBAO_AUTH',msg:'官方页面已跳转，请在当前会话中完成登录或安全验证'}});
    if(!jsonp){worker.page=actual===page?page:null;return;}

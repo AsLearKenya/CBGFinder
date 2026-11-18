@@ -30,7 +30,7 @@ function createLingshiEstimator({roles,equipment,cacheDirectory,now=Date.now,cat
  function save(){if(!file)return Promise.resolve();const work=async()=>{await fs.mkdir(cacheDirectory,{recursive:true});const tmp=file+'.tmp-'+crypto.randomUUID();try{await fs.writeFile(tmp,JSON.stringify({version:V.VERSION,samplingVersion:Sampling.VERSION,entries:[...caches].filter(([,e])=>now()-e.at<TTL).slice(-50)}),{mode:0o600});await fs.rename(tmp,file);}finally{await fs.rm(tmp,{force:true});}};saveTail=saveTail.then(work,work);return saveTail;}
  async function estimate(input,{signal,onRequest,onProgress}={}){
   const task=input?.task;if(task?.category!==category||!task.valuationEnabled||typeof task.roleId!=='string'||!task.roleId)throw Error('请先开启'+category+'估价');P.buildPlans(task);if(!Array.isArray(input.seedRows)||input.seedRows.length>10000)throw Error(category+'目标格式无效');
-  const manualLink=task.valuationSource==='link';
+  const manualLink=['link','attributes'].includes(task.valuationSource);
   const total=Sampling.taskTotal(input),batchSize=Sampling.batchSize(total);
   const role=await roles.get(task.roleId),buyer=String(role.server.id),settings=B.settings(input.settings),group=input.group;if(!group||!(isPet?['1','2','3']:isYupo?['61717','61718']:['61','62','63','64']).includes(String(group.kindId))||!(isPet?Array.from({length:15},(_,i)=>5+i*10):isYupo?[0]:[60,80,100,120,140,160]).includes(group.level))throw Error(category+'分组无效');
   if(role.collectionOnly)throw Error('仅用于收藏的角色不能搜索或估价');

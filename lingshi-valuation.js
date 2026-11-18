@@ -27,7 +27,7 @@
  function exactWordsRequired(item,plan){return ['exact','triple'].includes(plan.group)||plan.group==='back'&&meta(item)?.added.length===2;}
  function sampleLevels(item,plan){const level=Number(item.level);return [level,level];}
  function ignoresMainValue(item,plan){return String(item.equipmentKindId)==='62'&&meta(item)?.main?.label==='法术伤害'&&(plan.group==='physical'||['exact','triple'].includes(plan.group)&&plan.rows.every(r=>FRONT.physical.includes(r.label)));}
- function reason(item){if(!Number.isFinite(item.price)||item.price<50)return '挂牌价低于50元，不估价';const m=meta(item);if(!m?.main||![2,3].includes(m.added?.length))return '缺少主属性或两／三条副属性的初始数值，请重新搜索或读取详情';if(String(item.equipmentKindId)==='64'&&m.main.label!=='速度')return '配饰主属性应为速度';if(!plans(item).length)return '三条副属性没有两条处于同一有效组别，不估价';return '';}
+ function reason(item){if(!item.attributeValuation&&(!Number.isFinite(item.price)||item.price<50))return '挂牌价低于50元，不估价';const m=meta(item);if(!m?.main||![2,3].includes(m.added?.length))return '缺少主属性或两／三条副属性的初始数值，请重新搜索或读取详情';if(String(item.equipmentKindId)==='64'&&m.main.label!=='速度')return '配饰主属性应为速度';if(!plans(item).length)return '三条副属性没有两条处于同一有效组别，不估价';return '';}
  function groupRows(rows){const groups=new Map();for(const row of rows){if(!groups.has(row.label))groups.set(row.label,[]);groups.get(row.label).push(row);}return groups;}
  const frontTolerance=label=>label==='速度'?[0,2]:[-2,2];
  function pairRows(target,sample,tolerance=frontTolerance){

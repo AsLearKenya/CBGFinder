@@ -68,7 +68,7 @@
   }
   return [...new Map(out.map(p=>[JSON.stringify([p.allowed,p.kept]),p])).values()];
  }
- function reason(item){if(!Number.isFinite(item.price)||item.price<50)return '挂牌价低于50元，不估价';if(!['61717','61718'].includes(String(item.equipmentKindId)))return '缺少阴玉／阳玉类型';if(rows(item).length!==3||!item.yupoMeta?.main)return '缺少玉魄的主属性及两条副属性，请重新读取详情';if(!plans(item).length)return '属性未形成可估价的有效组别，不估价';if(!Number.isInteger(item.yupoMeta.grade??0)||item.yupoMeta.grade<0||item.yupoMeta.grade>15)return '缺少有效五色灵尘镶嵌等级';return '';}
+ function reason(item){if(!item.attributeValuation&&(!Number.isFinite(item.price)||item.price<50))return '挂牌价低于50元，不估价';if(!['61717','61718'].includes(String(item.equipmentKindId)))return '缺少阴玉／阳玉类型';if(rows(item).length!==3||!item.yupoMeta?.main)return '缺少玉魄的主属性及两条副属性，请重新读取详情';if(!plans(item).length)return '属性未形成可估价的有效组别，不估价';if(!Number.isInteger(item.yupoMeta.grade??0)||item.yupoMeta.grade<0||item.yupoMeta.grade>15)return '缺少有效五色灵尘镶嵌等级';return '';}
  function comparison(target,sample,plan){
   const a=rows(target),b=rows(sample);if(b.length!==3||b.some(r=>!r||!Number.isFinite(r.value)))return null;
   const dist=r=>r.map(x=>rank(x.label)).sort().join(',');

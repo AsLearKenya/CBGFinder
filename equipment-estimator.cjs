@@ -5,7 +5,7 @@ const PetValuation=require('./pet-equipment-valuation.js'),Sampling=require('./v
 const {inferredAccountSecurity}=require('./auth/account-security.cjs');
 const THREE_HOURS=3*60*60*1000;
 function stable(value){if(Array.isArray(value))return value.map(stable);if(value&&typeof value==='object')return Object.fromEntries(Object.keys(value).sort().map(k=>[k,stable(value[k])]));return value;}
-function slim(item){if(item.valuationMeta)item={...item,valuationMeta:{...item.valuationMeta,roleExclusive:V.isRoleExclusive(item),gemCounts:V.gemCountsForItem(item),holeSets:Openings.parse(item.valuationMeta,item.description||(item.traits||[]).join('\n'))}};return Object.fromEntries(['id','detailEid','orderSn','collected','collectCount','serverId','server','area','name','type','kind','equipmentKindId','level','price','priceDisplay','icon','valuationMeta','attributes','added','specialSkills','specialEffects','suits','traits','carriedTarget','samplingMinimum'].filter(k=>item[k]!==undefined).map(k=>[k,item[k]]));}
+function slim(item){if(item.valuationMeta)item={...item,valuationMeta:{...item.valuationMeta,roleExclusive:V.isRoleExclusive(item),metrics:V.metrics(item),gemCounts:V.gemCountsForItem(item),holeSets:Openings.parse(item.valuationMeta,item.description||(item.traits||[]).join('\n'))}};return Object.fromEntries(['attributeValuation','id','detailEid','orderSn','collected','collectCount','serverId','server','area','name','type','kind','equipmentKindId','level','price','priceDisplay','icon','valuationMeta','attributes','added','specialSkills','specialEffects','suits','traits','carriedTarget','samplingMinimum'].filter(k=>item[k]!==undefined).map(k=>[k,item[k]]));}
 function createEstimator({roles,gate,officialFetch,isCaptcha,isExpired,cacheDirectory=null,now=Date.now}){
  const fullCache=new Map(),pending=new Map(),materialCache=new Map(),materialPending=new Map(),materialGradePending=new Map(),jingpoMarkets=new Map(),ageCache=new Map();let loading,saveQueue=Promise.resolve(),materialLoading,materialSaveQueue=Promise.resolve(),preloading=null;
  const library=Sampling.createLibrary(cacheDirectory?path.join(cacheDirectory,'equipment-task-samples.json'):null,now);
@@ -192,7 +192,7 @@ function createEstimator({roles,gate,officialFetch,isCaptcha,isExpired,cacheDire
   const total=Sampling.taskTotal(input),batchSize=Sampling.batchSize(total);
   const role=await roles.get(task.roleId),context={task,signal,onRequest,settings:config,requests:0,logs:[],settled:new Set(),stage:'确认跨服状态',excluded:0,exclusionReasons:new Set(),buyerServer:String(role.server.id),serverName:role.server.name||'',buyerOld:false};
   if(role.collectionOnly)throw Error('仅用于收藏的角色不能搜索或估价');
-  context.manualLink=task.valuationSource==='link';context.allowMissingCrossFee=context.manualLink;context.batchSize=batchSize;context.library=await library.open(task,context.buyerServer,input.seedRows.map(slim));
+  context.manualLink=['link','attributes'].includes(task.valuationSource);context.allowMissingCrossFee=context.manualLink;context.batchSize=batchSize;context.library=await library.open(task,context.buyerServer,input.seedRows.map(slim));
   const seeds=input.seedRows.filter(r=>String(r.equipmentKindId)===String(group.kindId)&&Number(r.level)===group.level).map(r=>slim({...r,...(Number.isFinite(batchSize)?{samplingMinimum:5}:{})}));
   const belowFloor=target=>!!V.skipReason(target),skipped=target=>({target,count:0,estimateCents:null,sampleEstimateCents:null,skipped:true,error:V.skipReason(target)});
   if(seeds.every(belowFloor))await library.flush();

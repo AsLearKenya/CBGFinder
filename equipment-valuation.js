@@ -1,6 +1,6 @@
 (function(root,factory){const api=factory(typeof module==='object'&&module.exports?require('./equipment-attribute-focus.js'):root.EquipmentAttributeFocus,typeof module==='object'&&module.exports?require('./equipment-openings.js'):root.EquipmentOpenings,typeof module==='object'&&module.exports?require('./lingshi.js'):root.Lingshi,typeof module==='object'&&module.exports?require('./pet-equipment-valuation.js'):root.PetEquipmentValuation);if(typeof module==='object'&&module.exports)module.exports=api;else root.EquipmentValuation=api;})(typeof globalThis==='object'?globalThis:this,function(AttributeFocus,EquipmentOpenings,Lingshi,PetValuation){
  'use strict';
- const COMPARISON_VERSION=48;
+ const COMPARISON_VERSION=49;
  const STORAGE_KEY='cbg:equipment-valuation:v1';
  const GEM_TYPES=Object.freeze({'1':{name:'红玛瑙',type:'4011'},'2':{name:'太阳石',type:'4002'},'3':{name:'舍利子',type:'4012'},'4':{name:'光芒石',type:'4004'},'5':{name:'月亮石',type:'4003'},'6':{name:'黑宝石',type:'4010'},'7':{name:'神秘石',type:null},'12':{name:'翡翠石',type:'4249'},'4006':{name:'红宝石',type:null},'4007':{name:'黄宝石',type:null},'4008':{name:'蓝宝石',type:null},'4009':{name:'绿宝石',type:null}});
  const MATERIALS=Object.freeze([...Object.entries(GEM_TYPES).filter(([,gem])=>gem.type!==null).map(([gemId,gem])=>({id:gemId,...gem,family:'gem'})),{id:'starlight',name:'星辉石',type:'4244',family:'starlight'},{id:'dust',name:'五色灵尘',type:'61719',family:'dust'},...Lingshi.CLOCK_TYPES,...PetValuation.MATERIALS]);
@@ -88,10 +88,11 @@
   if(!Number.isInteger(g)||g<0||ids.length>4)return {};
   if(!g)return Object.fromEntries(ids.map(id=>[id,0]));
   if(ids.length===1)return {[ids[0]]:g};
-  const specs={'1':['命中',25,null,!weapon],'2':['伤害',8,'initialDamageExcludingHit',!weapon],'3':['灵力',6,'initialSpirit',kind!=='21'],'4':['气血',40,'initialHp',kind!=='20'],'5':['防御',12,'initialDefense',false],'6':['速度',8,null,true]};
+  const specs={'1':['命中',25,null,!weapon],'2':['伤害',8,'initialDamageExcludingHit',!weapon],'3':['灵力',6,'initialSpirit',kind!=='21'],'4':['气血',40,'initialHp',kind!=='20'],'5':['防御',12,'initialDefense',false],'6':['速度',8,null,true],'12':['法防',12,null,true]};
   for(const id of ids){const spec=specs[id];if(!spec)continue;const [label,unit,key,noBase]=spec,total=totals[label],initial=key?initials[key]:undefined;
    if(!Number.isFinite(total))continue;
    const n=Number.isFinite(initial)?(total-initial)/unit:noBase?total/unit:NaN;
+   if(Number.isFinite(n)&&!Number.isInteger(n))return {};
    if(Number.isInteger(n))fixed[id]=n;
   }
   const candidates=[];
@@ -152,8 +153,8 @@
   return {timeFactor:1-.2*progress*progress,remainingDays,listingDays};
  }
  function suggestedPrice(target,sampleEstimateCents,now=Date.now()){
-  const age=listingDiscount(target.valuationMeta,now),askingCents=amount(target.price,'商品挂牌价');
-  const priceCapCents=age.listingDays!==null&&age.listingDays>5?Math.round(askingCents*age.timeFactor):null;
+  const age=listingDiscount(target.attributeValuation?{}:target.valuationMeta,now),askingCents=target.attributeValuation?null:amount(target.price,'商品挂牌价');
+  const priceCapCents=askingCents!==null&&age.listingDays!==null&&age.listingDays>5?Math.round(askingCents*age.timeFactor):null;
   const estimateCents=sampleEstimateCents==null?null:priceCapCents===null?sampleEstimateCents:Math.min(sampleEstimateCents,priceCapCents);
   return {estimateCents,sampleEstimateCents,priceCapCents,targetListing:age,cappedByListing:estimateCents!==null&&estimateCents<sampleEstimateCents,belowComparableAsk:age.listingDays!==null&&age.listingDays<=5&&sampleEstimateCents>askingCents};
  }
@@ -226,12 +227,18 @@
  function equipmentTotals(item){
   const totals=Object.fromEntries((item.attributes||[]).map(a=>[a.label,Number(a.value)]));
   const supplied=new Set(Object.keys(totals)),description=item.description||'',head=description.split(/熔炼效果|符石|星位|制造者/)[0];
-  for(const line of head.split('\n'))if(/^(?:伤害|命中|防御|灵力|气血|魔法|速度|敏捷)\s*[+-]?\d/.test(line.trim()))for(const m of line.matchAll(/(伤害|命中|防御|灵力|气血|魔法|速度|敏捷)\s*([+-]?\d+(?:\.\d+)?)/g))if(totals[m[1]]===undefined)totals[m[1]]=Number(m[2]);
+  for(const line of head.split('\n'))if(/^(?:伤害|命中|防御|灵力|气血|魔法|速度|敏捷|法防|力量|魔力|体质|耐力)\s*[+-]?\d/.test(line.trim()))for(const m of line.matchAll(/(伤害|命中|防御|灵力|气血|魔法|速度|敏捷|法防)\s*([+-]?\d+(?:\.\d+)?)/g))if(totals[m[1]]===undefined)totals[m[1]]=Number(m[2]);
   const melting=description.split('熔炼效果')[1]||'';
-  for(const m of melting.matchAll(/([+-]\d+(?:\.\d+)?)\s*(伤害|命中|防御|灵力|气血|魔法|速度|敏捷)/g))if(!supplied.has(m[2]))totals[m[2]]=(totals[m[2]]||0)+Number(m[1]);
+  for(const m of melting.matchAll(/([+-]\d+(?:\.\d+)?)\s*(伤害|命中|防御|灵力|气血|魔法|速度|敏捷|法防)/g))if(!supplied.has(m[2]))totals[m[2]]=(totals[m[2]]||0)+Number(m[1]);
   return totals;
  }
- function gemCountsForItem(item){return inferGemCounts({gemIds:item.valuationMeta?.gemIds??item.equipmentGemIds??[],grade:item.valuationMeta?.grade??item.equipmentGemLevel,kindId:item.equipmentKindId,totals:equipmentTotals(item),initials:item.valuationMeta?.metrics||{}});}
+ function gemCountsForItem(item){
+  const gemIds=item.valuationMeta?.gemIds??item.equipmentGemIds??[],grade=item.valuationMeta?.grade??item.equipmentGemLevel,inferred=inferGemCounts({gemIds,grade,kindId:item.equipmentKindId,totals:equipmentTotals(item),initials:item.valuationMeta?.metrics||{}}),saved=item.valuationMeta?.gemCounts,ids=[...new Set(gemIds.map(String))];
+  // Compact sample records keep the recovered counts after dropping the description.
+  if(saved&&ids.length&&Object.keys(saved).length===ids.length&&ids.every(id=>Number.isInteger(saved[id])&&saved[id]>0)&&ids.reduce((sum,id)=>sum+saved[id],0)===Number(grade)&&Object.entries(inferred).every(([id,n])=>saved[id]===n))return {...saved};
+  return inferred;
+ }
+
  function metrics(item){
   const values={...(item.valuationMeta?.metrics||{})};
   for(const [key,label] of Object.entries(METRICS)){const v=item.attributes?.find(a=>a.label===label)?.value;if(values[key]===undefined&&v!==undefined&&Number.isFinite(Number(v)))values[key]=Number(v);}
@@ -328,7 +335,7 @@
  function repairSampleMax(item){const n=repairFailures(item),level=Number(item.level??item.valuationMeta?.level??160);return level<100?(n<=2?2:3):level<=120?(n<=1?1:3):(n<=1?1:n===2?2:3);}
  function repairGroup(item){const max=repairSampleMax(item);return max===1?'low':max===2?'max2':'all';}
  function isRoleExclusive(item={}){return item.roleExclusive===true||item.valuationMeta?.roleExclusive===true||/专用/.test([item.description,item.styledDescription,...(item.traits||[])].filter(Boolean).join('\n'));}
- function skipReason(item){return isRoleExclusive(item)?'角色专用装备，不估价':Number.isFinite(item.price)&&item.price<50?'挂牌价低于50元，不估价':'';}
+ function skipReason(item){return isRoleExclusive(item)?'角色专用装备，不估价':!item.attributeValuation&&Number.isFinite(item.price)&&item.price<50?'挂牌价低于50元，不估价':'';}
  function isMixedGems(item){
   const grade=item.valuationMeta?.grade??item.equipmentGemLevel;
   if(Number(grade)===0)return false;
@@ -390,7 +397,7 @@
   const candidates=comparableCandidates(target,samples,rules,quotes,value,matcher);
   return supportedPrices(candidates.valid,{targetPriceCents:targetAskingCents(target),sampleGoal:sampleRequirement(target),excluded:candidates.excluded,now,isExact:row=>exactAttributes(target,row.sample,rules)});
  }
- function targetAskingCents(target){return target&&(!target.carriedTarget||target.independentListing)&&Number.isFinite(target.price)&&target.price>0?Math.round(target.price*100):null;}
+ function targetAskingCents(target){return target&&!target.attributeValuation&&(!target.carriedTarget||target.independentListing)&&Number.isFinite(target.price)&&target.price>0?Math.round(target.price*100):null;}
  function enforceRoughValidity(row){
   if(!row||row.precise||row.skipped||row.insufficientSamples)return row;
   const asking=targetAskingCents(row.target),estimate=row.estimateCents,rough=row.rough===true||Number.isFinite(row.count)&&row.count<sampleRequirement(row.target);

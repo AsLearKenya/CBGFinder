@@ -247,8 +247,9 @@
   // Gems change total stats, not initial stats. Only show initial values when
   // the corresponding gem bonus makes them useful alongside the total.
   const initialFields=weapon?[...(gemIds.has('2')?[['初伤（不含命中）','初伤']]:[]),...(gemIds.has('2')||gemIds.has('1')?[['初伤（含命中）','初总伤']]:[])]:kind==='21'||/项链|饰品/.test(type)?(gemIds.has('3')?[['初灵','初灵']]:[]):['18','59'].includes(kind)||/男衣|女衣|铠甲/.test(type)?(gemIds.has('5')?[['初防','初防']]:[]):[];
-  // Official initial values are used directly, without recalculating gems or melt.
-  const initial=[];for(const [source,label] of initialFields){const a=(item.attributes||[]).find(a=>a.label===source);if(a&&Number.isFinite(Number(a.value))&&Number(a.value)>0)initial.push({label,value:String(a.value)});}
+  // Keep official initial values; recover missing ones from uniquely determined gem counts.
+  const engine=initialFields.length?(typeof module==='object'&&module.exports?require('./equipment-valuation.js'):globalThis.EquipmentValuation):null,restored=engine?.metrics(item)||{},keys={'初伤（不含命中）':'initialDamageExcludingHit','初伤（含命中）':'initialDamageIncludingHit','初灵':'initialSpirit','初防':'initialDefense'};
+  const initial=[];for(const [source,label] of initialFields){const a=(item.attributes||[]).find(a=>a.label===source),value=a?.value??restored[keys[source]];if(value!==undefined&&Number.isFinite(Number(value))&&Number(value)>0)initial.push({label,value:String(value)});}
   return {attributes:[...[...basic].map(([label,value])=>({label,value:String(Number(value.toFixed(3)))})),...initial],added:[...new Set(added)],withMelt:!!melt.trim()};
  }
  function equipmentKey(item){return JSON.stringify([item.taskId||'',item.serverId||'',item.detailEid||item.id]);}

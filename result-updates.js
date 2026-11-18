@@ -12,8 +12,10 @@
   for(const attr of [...next.attributes])if(!(node.tagName==='DETAILS'&&attr.name==='open')&&node.getAttribute(attr.name)!==attr.value)node.setAttribute(attr.name,attr.value);
   const active=node===node.ownerDocument.activeElement;
   if(node.tagName==='INPUT'&&!active){node.value=next.value;node.checked=next.checked;}
+  // Patching may move newly introduced options out of the template select.
+  const selectedValue=node.tagName==='SELECT'&&!active?next.value:undefined;
   children(node,next);
-  if(node.tagName==='SELECT'&&!active)node.value=next.value;
+  if(selectedValue!==undefined)node.value=selectedValue;
  }
  function children(parent,next){
   const old=[...parent.childNodes],used=new Set(),keyed=new Map(old.filter(n=>key(n)).map(n=>[key(n),n]));let cursor=parent.firstChild;
