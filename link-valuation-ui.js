@@ -28,7 +28,7 @@ async function estimateListingLink(fields,{refreshToken}={}){
   }else{
    if(equipmentValuationSkipReason(task,item)){equipmentEstimateRecords.set(task.id,{signature:equipmentEstimateSignature(task),results:[{group:{kindId:item.equipmentKindId,level:Number(item.level)},items:[{target:item,count:0,skipped:true,estimateCents:null,error:equipmentValuationSkipReason(task,item)}]}]});s.stage=equipmentValuationSkipReason(task,item);return;}
    if(valuationSettingsError)throw Error(valuationSettingsError);
-   s.stage='正在等待本服材料报价…';render();await loadMaterialPrices();controller.signal.throwIfAborted();
+   s.stage='正在等待本服材料报价…';render();await loadMaterialPrices(task,controller.signal);controller.signal.throwIfAborted();
    const group=equipmentValuationRules(task).groups(task,[item])[0];if(!group)throw Error('当前装备类型或等级不支持估价');
    s.stage='正在全服查找相近样本… · 宝石按'+(availableRoles.find(r=>r.id===task.roleId)?.server?.name||'绑定角色所在服')+'材料价格计价';const record={signature:equipmentEstimateSignature(task),results:[],running:true};equipmentEstimateRecords.set(task.id,record);render();
    const response=await fetch(equipmentValuationEndpoint(task),{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/x-ndjson'},body:JSON.stringify({task,group,seedRows:[item],settings:valuationSettings,...(refreshToken?{refreshToken}:{})}),signal:controller.signal});
@@ -88,7 +88,7 @@ async function estimateAttributes({refreshToken}={}){
  let item,task;try{if(!role)throw Error('没有可用角色会话，请前往角色管理完成登录或验证');task={id:'attribute-estimate:'+crypto.randomUUID(),name:'属性估价',valuationSource:'attributes',category:draft.category,roleId:role.id,valuationEnabled:true,servers:[],equipmentFilters:{},lingshiFilters:{},yupoFilters:{}};item=LinkValuation.attributeItem(draft,{taskId:task.id,serverId:role.server.id,serverName:role.server.name,id:task.id+':target'});if(task.category==='装备')task.equipmentFilters=LinkValuation.filters(item);const reason=equipmentValuationSkipReason(task,item);if(reason)throw Error(reason);}catch(e){s.error=e.message;render();return;}
  if(s.task){equipmentEstimateRecords.delete(s.task.id);roleEstimateRecords.delete(s.task.id);}const controller=new AbortController();s.controller=controller;s.running=true;s.roleId=role.id;s.task=task;s.run={items:[item]};s.detail=null;s.stage='正在准备材料报价…';render();
  try{
-  if(valuationSettingsError)throw Error(valuationSettingsError);await loadMaterialPrices();controller.signal.throwIfAborted();
+  if(valuationSettingsError)throw Error(valuationSettingsError);await loadMaterialPrices(task,controller.signal);controller.signal.throwIfAborted();
   const group=equipmentValuationRules(task).groups(task,[item])[0];if(!group)throw Error('当前属性无法生成估价范围');
   const record={signature:equipmentEstimateSignature(task),results:[],running:true};equipmentEstimateRecords.set(task.id,record);s.stage='正在查找相近样本…';render();
   const response=await fetch(equipmentValuationEndpoint(task),{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/x-ndjson'},body:JSON.stringify({task,group,seedRows:[item],taskItemCount:1,settings:valuationSettings,...(refreshToken?{refreshToken}:{})}),signal:controller.signal});

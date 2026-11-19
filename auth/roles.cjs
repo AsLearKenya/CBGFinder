@@ -5,7 +5,7 @@ const {LoginService}=require('./login.cjs');
 const {Vault}=require('./vault.cjs');
 const {selectRole}=require('./role-parser.cjs');
 class RoleManager{
- constructor({directory,auth=new LoginService(),vault=new Vault(directory),now=()=>Date.now(),delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){this.now=now;this.delay=delay;this.auth=auth;this.vault=vault;this.pending=new Map();this.verifying=new Set();this.refreshing=new Map();this.initializing=null;this.data=null;}
+ constructor({directory,auth=new LoginService(),vault=new Vault(directory),now=()=>Date.now(),delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){this.now=now;this.delay=delay;this.auth=auth;this.vault=vault;this.pending=new Map();this.verifying=new Set();this.refreshing=new Map();this.refreshQueue=Promise.resolve();this.initializing=null;this.data=null;}
  async ready(){if(!this.initializing)this.initializing=this.vault.load().then(data=>this.data=data);await this.initializing;}
  public(role){return {id:role.id,collectionOnly:role.collectionOnly===true,account:role.account,server:role.server,gameRoleId:role.gameRoleId,nickname:role.nickname,level:role.level,school:role.school,createdAt:role.createdAt,lastRefreshedAt:role.lastRefreshedAt,status:role.verificationError?'verification':role.status,lastVerifiedAt:role.lastVerifiedAt||null,lastError:role.verificationError||role.lastError||'',refreshIntervalMinutes:role.refreshIntervalMinutes||0,refreshRetryLimit:role.refreshRetryLimit??2,refreshAttempts:role.refreshAttempts||0,refreshing:this.refreshing.has(role.id),nextRefreshAt:this.nextRefreshAt(role)};}
  async list(){await this.ready();return this.data.roles.map(role=>this.public(role));}
@@ -104,7 +104,8 @@ class RoleManager{
  async refresh(id,taskId,{source=taskId?'task':'manual',expectedVersion}={}){
   if(this.verifying.has(id))throw Error('请先完成或关闭该角色的安全验证窗口');
   if(this.refreshing.has(id))return this.refreshing.get(id);
-  const run=(async()=>{
+  const run=this.refreshQueue.then(async()=>{
+   if(this.verifying.has(id))throw Error('请先完成或关闭该角色的安全验证窗口');
    const role=await this.get(id);
    if(role.verificationError&&source!=='manual')throw Error(role.verificationError);
    if(source==='task'&&role.status==='failed')throw Error(role.lastError||'角色Cookie刷新失败，请手动刷新');
@@ -120,11 +121,11 @@ class RoleManager{
     }catch(error){
      role.lastError=error.message;
      if(/ACCOUNT_RESTRICTED|保护性冻结|账号冻结|帐号冻结/.test(error.message))role.verificationError=error.message;
-     if(attempt<retries&&!/验证码|captcha|滑块|安全验证|ACCOUNT_RESTRICTED|保护性冻结|账号冻结|帐号冻结/i.test(error.message)){await this.event('cookie_refresh_retry',id,taskId,`Cookie刷新失败，角色统一重试 ${attempt+1}/${retries}：${error.message}`);await this.delay(1000);continue;}
+     if(attempt<retries&&!/验证码|captcha|滑块|安全验证|将军令|二次验证|MIBAO_AUTH|OTP_AUTH|ACCOUNT_RESTRICTED|保护性冻结|账号冻结|帐号冻结/i.test(error.message)){await this.event('cookie_refresh_retry',id,taskId,`Cookie刷新失败，角色统一重试 ${attempt+1}/${retries}：${error.message}`);await this.delay(1000);continue;}
      role.status='failed';role.lastRefreshAttemptAt=this.now();await this.event('cookie_refresh_failed',id,taskId,`角色Cookie刷新失败，本轮共尝试 ${role.refreshAttempts} 次：${error.message}`);throw error;
     }
    }
-  })();this.refreshing.set(id,run);try{return await run;}finally{this.refreshing.delete(id);}
+  });this.refreshQueue=run.catch(()=>{});this.refreshing.set(id,run);try{return await run;}finally{this.refreshing.delete(id);}
  }
  async remove(id){if(this.verifying.has(id))throw Error('请先关闭该角色的验证窗口');if(this.refreshing.has(id))throw Error('角色正在刷新Cookie，请完成后再删除');await this.get(id);const old=this.data.roles;this.data.roles=old.filter(role=>role.id!==id);try{await this.vault.save(this.data);}catch(error){this.data.roles=old;throw error;}}
  async events(){await this.ready();return this.data.events;}

@@ -1,29 +1,98 @@
 'use strict';
-const policy=require('./search-policy');
-class RoleRequestGate{
- constructor({limit=policy.roleConcurrency,taskLimit=policy.roleTaskLimit??Infinity,minInterval=policy.minRequestGapMs,now=Date.now}={}){this.limit=limit;this.taskLimit=taskLimit;this.minInterval=minInterval;this.now=now;this.roles=new Map();}
- pool(id){if(!this.roles.has(id))this.roles.set(id,{active:0,pending:[],tasks:new Map(),nextStart:0,timer:null,blocked:''});return this.roles.get(id);}
- snapshot(id){const p=this.pool(id);return {active:p.active,queued:p.pending.length,blocked:p.blocked,concurrency:this.limit};}
- resume(id){this.pool(id).blocked='';this.pump(id);}
- block(id,message){const p=this.pool(id);p.blocked=message;if(p.timer){clearTimeout(p.timer);p.timer=null;}for(const item of p.pending.splice(0)){item.cleanup();this.releaseTask(p,item.taskId);item.reject(Error(message));}}
- async probe(id,operation,{signal}={}){
-  const p=this.pool(id);if(p.active||p.pending.length||p.probing)throw Error('该角色正在请求，请稍候再检查');
-  if(p.blocked&&!/CAPTCHA_AUTH|MIBAO_AUTH|OTP_AUTH|ACCOUNT_RESTRICTED|保护性冻结|账号冻结|帐号冻结|验证码|验证/.test(p.blocked))throw Error(p.blocked);
-  p.probing=true;p.active++;
-  try{const wait=Math.max(0,p.nextStart-this.now());if(wait)await new Promise((resolve,reject)=>{let timer;const abort=()=>{clearTimeout(timer);reject(signal.reason);};timer=setTimeout(()=>{signal?.removeEventListener('abort',abort);resolve();},wait);signal?.addEventListener('abort',abort,{once:true});});signal?.throwIfAborted();p.nextStart=this.now()+this.minInterval;return await operation();}
-  finally{p.probing=false;p.active--;this.pump(id);}
+const policy = require('./search-policy');
+
+class RoleRequestGate {
+ constructor({limit = policy.roleConcurrency, taskLimit = policy.roleTaskLimit ?? Infinity, minInterval = policy.minRequestGapMs, now = Date.now} = {}) {
+  this.limit = limit;
+  this.taskLimit = taskLimit;
+  this.minInterval = minInterval;
+  this.now = now;
+  this.roles = new Map();
+  this.queue = [];
+  this.active = 0;
+  this.nextStart = 0;
+  this.timer = null;
  }
- releaseTask(pool,id){if(!id)return;const n=(pool.tasks.get(id)||1)-1;if(n)pool.tasks.set(id,n);else pool.tasks.delete(id);}
- promote(id,priorityKey,priority=10){const p=this.pool(id);for(const item of p.pending)if(item.priorityKey===priorityKey)item.priority=Math.max(item.priority,priority);p.pending.sort((a,b)=>b.priority-a.priority);if(p.timer){clearTimeout(p.timer);p.timer=null;}this.pump(id);}
- run(id,operation,{signal,taskId,priority=0,priorityKey}={}){
-  const p=this.pool(id);if(signal?.aborted)return Promise.reject(signal.reason);if(p.blocked)return Promise.reject(Error(p.blocked));if(p.probing)return Promise.reject(Error('角色会话正在检查，请稍候'));if(taskId&&!p.tasks.has(taskId)&&p.tasks.size>=this.taskLimit)return Promise.reject(Error(`同一角色最多同时运行${this.taskLimit}个任务，请等待已有任务完成`));
-  if(taskId)p.tasks.set(taskId,(p.tasks.get(taskId)||0)+1);
-  return new Promise((resolve,reject)=>{const item={operation,resolve,reject,signal,taskId,priority:priority>0?10:0,priorityKey};const abort=()=>{const index=p.pending.indexOf(item);if(index<0)return;p.pending.splice(index,1);item.cleanup();this.releaseTask(p,taskId);reject(signal.reason);this.pump(id);};item.cleanup=()=>signal?.removeEventListener('abort',abort);signal?.addEventListener('abort',abort,{once:true});const index=p.pending.findIndex(other=>other.priority<item.priority);if(index<0)p.pending.push(item);else p.pending.splice(index,0,item);if(item.priority&&p.timer){clearTimeout(p.timer);p.timer=null;}this.pump(id);});
+ pool(id) {
+  if (!this.roles.has(id)) this.roles.set(id, {active: 0, tasks: new Map(), blocked: '', probing: false});
+  return this.roles.get(id);
  }
- pump(id){const p=this.pool(id);if(p.blocked||p.probing||p.timer||p.active>=this.limit||!p.pending.length)return;const wait=p.nextStart-this.now();if(wait>0){p.timer=setTimeout(()=>{p.timer=null;this.pump(id);},wait);return;}
-  const item=p.pending.shift();item.cleanup();if(item.signal?.aborted){this.releaseTask(p,item.taskId);item.reject(item.signal.reason);this.pump(id);return;}
-  p.active++;p.nextStart=this.now()+this.minInterval;
-  Promise.resolve().then(item.operation).then(item.resolve,item.reject).finally(()=>{p.active--;this.releaseTask(p,item.taskId);this.pump(id);});this.pump(id);
+ snapshot(id) {
+  const p = this.pool(id);
+  return {active: p.active, queued: this.queue.filter(item => item.id === id).length, blocked: p.blocked, concurrency: this.limit};
+ }
+ resume(id) { this.pool(id).blocked = ''; }
+ block(id, message) {
+  this.pool(id).blocked = message;
+  for (const item of this.queue.filter(item => item.id === id)) this.cancel(item, Error(message));
+ }
+ async probe(id, operation, {signal} = {}) {
+  const p = this.pool(id);
+  if (p.active || p.probing || this.queue.some(item => item.id === id)) throw Error('该角色正在请求，请稍候再检查');
+  if (p.blocked && !/CAPTCHA_AUTH|MIBAO_AUTH|OTP_AUTH|ACCOUNT_RESTRICTED|保护性冻结|账号冻结|帐号冻结|验证码|验证/.test(p.blocked)) throw Error(p.blocked);
+  signal?.throwIfAborted();
+  p.probing = true;
+  try { return await this.enqueue(id, operation, {signal, priority: 10}); }
+  finally { p.probing = false; }
+ }
+ releaseTask(pool, id) {
+  if (!id) return;
+  const count = pool.tasks.get(id) - 1;
+  if (count > 0) pool.tasks.set(id, count);
+  else pool.tasks.delete(id);
+ }
+ promote(id, priorityKey, priority = 10) {
+  for (const item of this.queue) if (item.id === id && item.priorityKey === priorityKey) item.priority = Math.max(item.priority, priority);
+ }
+ async run(id, operation, {signal, taskId, priority = 0, priorityKey} = {}) {
+  const p = this.pool(id);
+  signal?.throwIfAborted();
+  if (p.blocked) throw Error(p.blocked);
+  if (p.probing) throw Error('角色会话正在检查，请稍候');
+  if (taskId && !p.tasks.has(taskId) && p.tasks.size >= this.taskLimit) throw Error(`同一角色最多同时运行${this.taskLimit}个任务，请等待已有任务完成`);
+  if (taskId) p.tasks.set(taskId, (p.tasks.get(taskId) || 0) + 1);
+  return this.enqueue(id, operation, {signal, taskId, priority: priority > 0 ? 10 : 0, priorityKey});
+ }
+ enqueue(id, operation, options) {
+  return new Promise((resolve, reject) => {
+   const item = {id, operation, resolve, reject, ...options};
+   const abort = () => this.cancel(item, item.signal.reason);
+   item.cleanup = () => item.signal?.removeEventListener('abort', abort);
+   item.signal?.addEventListener('abort', abort, {once: true});
+   this.queue.push(item);
+   this.pump();
+  });
+ }
+ cancel(item, error) {
+  const index = this.queue.indexOf(item);
+  if (index < 0) return;
+  this.queue.splice(index, 1);
+  item.cleanup();
+  this.releaseTask(this.pool(item.id), item.taskId);
+  item.reject(error);
+ }
+ pump() {
+  while (this.queue.length && this.active < this.limit && !this.timer) {
+   const wait = this.nextStart - this.now();
+   if (wait > 0) {
+    this.timer = setTimeout(() => { this.timer = null; this.pump(); }, wait);
+    return;
+   }
+   const next = this.queue.reduce((first, item) => item.priority > first.priority ? item : first);
+   this.queue.splice(this.queue.indexOf(next), 1);
+   next.cleanup();
+   const p = this.pool(next.id);
+   p.active++;
+   this.active++;
+   this.nextStart = this.now() + this.minInterval;
+   const work = Promise.resolve().then(() => { next.signal?.throwIfAborted(); return next.operation(); });
+   work.finally(() => {
+    this.active--;
+    p.active--;
+    this.releaseTask(p, next.taskId);
+    this.pump();
+   }).then(next.resolve, next.reject);
+  }
  }
 }
-module.exports={RoleRequestGate};
+module.exports = {RoleRequestGate};

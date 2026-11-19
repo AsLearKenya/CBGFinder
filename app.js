@@ -62,7 +62,7 @@ function currentActivity(){
  const messages=[];if(startupActivity.pending.size)messages.push('正在恢复：'+[...startupActivity.pending].join('、'));
  if(startupActivity.checking)messages.push('正在检查上次的账号验证状态');
  if(startupActivity.error)messages.push(startupActivity.error);
- if(typeof materialPriceState!=='undefined'&&materialPriceState.loading)messages.push('正在加载材料报价，估价等待报价完成');
+ if(typeof materialPriceState!=='undefined'&&materialPriceState.loading)messages.push('正在加载材料报价，各品类分批开始估价');
  const runs=Object.values(state?.taskRuns||{}),searching=runs.filter(r=>r.running),valuing=runs.filter(r=>r.valuationRunning);
  if(searching.length){const run=searching[0],request=[...(run.records||[])].reverse().find(r=>!r.finished);messages.push('正在搜索 '+searching.length+' 个任务'+(request?' · '+run.taskName+' · '+request.serverName+'第 '+request.page+' 页':''));}
  if(valuing.length)messages.push('正在估价 '+valuing.length+' 个任务');

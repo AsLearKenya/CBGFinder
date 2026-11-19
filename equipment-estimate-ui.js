@@ -1,21 +1,63 @@
 /* Valuation samples and caches are independent of normal results and change notifications. */
-const materialPriceState={loading:false,record:null,error:''};let materialPricePromise=null,materialPriceRequestedServers=[];
+const materialPriceState={loading:false,record:null,error:''};
+const materialStages=new Map();
 function materialDay(){return new Date(Date.now()+8*3600000).toISOString().slice(0,10);}
-async function loadMaterialPrices(){
- if(materialPricePromise){
-  const requested=new Set(materialPriceRequestedServers),record=await materialPricePromise;
-  // A new role can be saved while the previous batch's server list is fixed.
-  const ids=[...new Set(availableRoles.filter(role=>!role.collectionOnly).map(role=>String(role.server?.id||'')))].filter(id=>/^\d+$/.test(id));
-  if(ids.some(id=>!requested.has(id)))return loadMaterialPrices();
-  return record;
+function loadMaterialStage(serverId,family){
+ const day=materialDay(),current=materialPriceState.record;
+ const entry=current?.day===day&&current.servers.find(s=>String(s.serverId)===serverId);
+ if(entry?.complete||entry?.readyFamilies?.includes(family))return;
+ const key=[day,serverId,family].join(':');
+ if(materialStages.has(key))return materialStages.get(key);
+ const work=(async()=>{
+  const response=await fetch('/api/material-prices',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({serverId,family})});
+  const result=await response.json();
+  if(!response.ok)throw Error(result.message||'材料报价加载失败');
+  if(!Array.isArray(result.servers)||!Array.isArray(result.materials))throw Error('材料报价返回格式无效');
+  const previous=materialPriceState.record;
+  if(!previous||result.day>previous.day||result.day===previous.day&&(result.revision||0)>=(previous.revision||0)){
+   const prior=previous?.day===result.day?previous:null;
+   const servers=(prior?.servers||[]).filter(s=>String(s.serverId)!==serverId).concat(result.servers.filter(s=>String(s.serverId)===serverId));
+   const errors=(prior?.errors||[]).filter(e=>String(e.serverId)!==serverId).concat(result.errors||[]);
+   materialPriceState.record={...result,servers,errors};
+  }
+  if(result.errors?.length)throw Error(result.errors[0].message);
+ })().finally(()=>{
+  materialStages.delete(key);materialPriceState.loading=materialStages.size>0;
+  if(page==='materials')render();else updateActivityStatus();
+ });
+ materialStages.set(key,work);materialPriceState.loading=true;
+ if(page==='materials')render();else updateActivityStatus();
+ return work;
+}
+async function loadMaterialPrices(task,signal){
+ const servers=loggedMaterialServers();
+ const ids=task?[String(availableRoles.find(role=>role.id===task.roleId&&!role.collectionOnly)?.server?.id||'')]:servers.map(s=>s.id);
+ const required=task&&EquipmentValuation.VALUATION_MATERIALS[task.category];
+ const current=materialPriceState.record;
+ const local=current?.day===materialDay()&&current.servers.find(s=>String(s.serverId)===ids[0]);
+ if(required&&local&&(local.complete||required.every(f=>local.readyFamilies?.includes(f))))return current;
+ const stages=EquipmentValuation.MATERIAL_FAMILIES;
+ const last=required?stages.indexOf(required.at(-1)):stages.length-1;
+ const failures=new Map();
+ materialPriceState.error='';
+ for(const family of stages.slice(0,last+1)){
+  for(const id of ids){
+   signal?.throwIfAborted();
+   if(!id||failures.has(id))continue;
+   try{await EquipmentValuation.waitForMaterial(loadMaterialStage(id,family),signal);}
+   catch(error){
+    if(task)throw error;
+    failures.set(id,error.message);
+   }
+  }
  }
- const needed=[...new Set(availableRoles.filter(role=>!role.collectionOnly).map(role=>String(role.server?.id||'')))];
- if(materialPriceState.record?.day===materialDay()&&needed.every(id=>materialPriceState.record.servers?.some(entry=>String(entry.serverId)===id&&entry.complete)))return materialPriceState.record;
- materialPriceRequestedServers=needed;
- const work=(async()=>{materialPriceState.loading=true;materialPriceState.error='';render();try{
-  const response=await fetch('/api/material-prices',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}),result=await response.json();if(!response.ok)throw Error(result.message||'材料报价加载失败');if(!Array.isArray(result.servers)||!Array.isArray(result.materials))throw Error('材料报价返回格式无效');materialPriceState.record=result;return result;
- }catch(error){materialPriceState.error=error.message;throw error;}finally{materialPriceState.loading=false;render();}})();
- materialPricePromise=work;try{return await work;}finally{if(materialPricePromise===work)materialPricePromise=null;}
+ signal?.throwIfAborted();
+ if(failures.size){
+  materialPriceState.error=[...failures].filter(([id,message])=>!materialPriceState.record?.errors?.some(e=>String(e.serverId)===id&&e.message===message))
+   .map(([id,message])=>(servers.find(s=>s.id===id)?.name||id)+'：'+message).join('；');
+  if(page==='materials')render();
+ }
+ return materialPriceState.record;
 }
 let selectedMaterialServer='',materialGradeBand='5-10',materialFamily='gem',materialPriceSaving=false;
 function loggedMaterialServers(){return [...new Map(availableRoles.filter(role=>!role.collectionOnly&&role.server?.id).map(role=>[String(role.server.id),{id:String(role.server.id),name:role.server.name||String(role.server.id)}])).values()];}
@@ -24,7 +66,7 @@ function materialPricesView(){
  const record=materialPriceState.record,servers=loggedMaterialServers(),selected=servers.find(server=>server.id===selectedMaterialServer)||servers[0];
  const entry=(record?.servers||[]).find(row=>String(row.serverId)===selected?.id&&row.day===materialDay()),band=materialFamily==='point'?[1]:materialFamily==='clock'?[1,2,3,4,5,6,7,8]:materialGradeBand==='1-4'?[1,2,3,4]:materialGradeBand==='11-20'?Array.from({length:materialFamily==='gem'?10:5},(_,i)=>11+i):EquipmentValuation.MARKET_GRADES;
  const materials=EquipmentValuation.MATERIALS.filter(material=>material.family===materialFamily);
- return `<section class="panel material-prices-panel"><h2>材料价格</h2><p class="setting-help">宝石、星辉石、五色灵尘、精魄灵石 5～10 段是当天时价；精魄灵石按属性分类；点化石只查询计价技能的单颗价格，不累计等级。钟灵石优先查询 6 级，缺货或触及最低价时补查其他等级，其余按新版合成比例计算。钟灵石缺价时，烈火燎原／参天古木、金石之坚／波浪滔天／水来土掩分别取同组最低有效报价补缺；已有报价不替换。钟灵石仅计当前等级一颗，指定特性全等级计价，其余 4 级起计价。受 10 元最低上架价影响的低段，按最低等级高于 10 元的时价反推并标为计算所得。修改后标为“用户定价”，仅固定该服务器、该宝石、该等级，不再每日更新。</p>${materialPriceState.loading?'<p role="status">正在加载当日材料报价，估价等待完成…</p>':''}${materialPriceState.error?`<p class="error">${esc(materialPriceState.error)}</p>`:''}${(record?.errors||[]).filter(error=>servers.some(server=>server.id===String(error.serverId))).map(error=>`<p class="error">${esc(valuationServerName(error.serverId))}：${esc(error.message)}</p>`).join('')}${servers.length?`<div id="material-server-tabs" class="material-server-tabs" role="tablist" aria-label="材料价格服务器">${servers.map(server=>`<button role="tab" aria-selected="${server.id===selected.id}" data-material-server="${esc(server.id)}">${esc(server.name)}</button>`).join('')}</div><div id="material-price-toolbar" class="material-price-toolbar"><label>材料 <select id="material-family" data-material-family>${[['gem','宝石'],['starlight','星辉石'],['dust','五色灵尘'],['clock','钟灵石'],['jingpo','精魄灵石'],['point','点化石']].map(([id,label])=>`<option value="${id}" ${materialFamily===id?'selected':''}>${label}</option>`).join('')}</select></label><div class="material-grade-tabs" aria-label="材料等级">${(['clock','point'].includes(materialFamily)?[]:['1-4','5-10','11-20']).map(id=>`<button data-material-band="${id}" aria-pressed="${materialGradeBand===id}">${id==='11-20'&&materialFamily!=='gem'?'11～15':id.replace('-','～')} 段</button>`).join('')}</div><span>${esc(materialDay())} · 元/颗</span></div><div id="material-table-scroll" class="material-table-scroll"><table class="material-price-table"><thead><tr><th scope="col">材料</th>${band.map(grade=>`<th scope="col">${materialFamily==='point'?'单颗价格':grade+' 段'}</th>`).join('')}</tr></thead><tbody>${materials.map(material=>`<tr data-run-key="material:${esc(material.id)}"><th scope="row">${esc(material.name)}</th>${band.map(grade=>{if(material.family!=='gem'&&grade>15)return '<td>—</td>';const price=EquipmentValuation.resolveMaterialPrice(material,grade,entry);return `<td><button class="material-price-cell ${price?.source==='custom'?'custom':''}" data-material-edit="${esc(material.id)}" data-material-grade="${grade}" data-material-server-id="${esc(selected.id)}" aria-label="修改${esc(selected.name)}${esc(material.name)}${material.family==='point'?'单颗':grade+'段'}价格"><strong>${price?valuationAmount(price.priceCents):'—'}</strong><small>${!price&&entry?.quotes[material.id]?.[grade]?.priceCents<=1000?'门槛价 · 缺少基准':materialSourceLabel(price)}</small>${price?.source==='computed'?`<small>基于 ${price.basisGrade} 段${price.basisSource==='custom'?'用户定价':''}</small>`:''}</button></td>`;}).join('')}</tr>`).join('')}</tbody></table></div>`:'<p class="setting-help">暂无可用于材料报价的角色，请先添加搜索角色。</p>'}</section>`;
+ return `<section class="panel material-prices-panel"><h2>材料价格</h2><p class="setting-help">宝石、星辉石、五色灵尘、精魄灵石 5～10 段是当天时价；精魄灵石按属性分类；点化石只查询计价技能的单颗价格，不累计等级。钟灵石优先查询 6 级，缺货或触及最低价时补查其他等级，其余按新版合成比例计算。钟灵石缺价时，烈火燎原／参天古木、金石之坚／波浪滔天／水来土掩分别取同组最低有效报价补缺；已有报价不替换。钟灵石仅计当前等级一颗，指定特性全等级计价，其余 4 级起计价。受 10 元最低上架价影响的低段，按最低等级高于 10 元的时价反推并标为计算所得。修改后标为“用户定价”，仅固定该服务器、该宝石、该等级，不再每日更新。</p>${materialPriceState.loading?'<p role="status">正在分批加载当日材料报价，各品类在所需报价就绪后开始估价。</p>':''}${materialPriceState.error?`<p class="error">${esc(materialPriceState.error)}</p>`:''}${(record?.errors||[]).filter(error=>servers.some(server=>server.id===String(error.serverId))).map(error=>`<p class="error">${esc(valuationServerName(error.serverId))}：${esc(error.message)}</p>`).join('')}${servers.length?`<div id="material-server-tabs" class="material-server-tabs" role="tablist" aria-label="材料价格服务器">${servers.map(server=>`<button role="tab" aria-selected="${server.id===selected.id}" data-material-server="${esc(server.id)}">${esc(server.name)}</button>`).join('')}</div><div id="material-price-toolbar" class="material-price-toolbar"><label>材料 <select id="material-family" data-material-family>${[['gem','宝石'],['starlight','星辉石'],['clock','钟灵石'],['dust','五色灵尘'],['jingpo','精魄灵石'],['point','点化石']].map(([id,label])=>`<option value="${id}" ${materialFamily===id?'selected':''}>${label}</option>`).join('')}</select></label><div class="material-grade-tabs" aria-label="材料等级">${(['clock','point'].includes(materialFamily)?[]:['1-4','5-10','11-20']).map(id=>`<button data-material-band="${id}" aria-pressed="${materialGradeBand===id}">${id==='11-20'&&materialFamily!=='gem'?'11～15':id.replace('-','～')} 段</button>`).join('')}</div><span>${esc(materialDay())} · 元/颗</span></div><div id="material-table-scroll" class="material-table-scroll"><table class="material-price-table"><thead><tr><th scope="col">材料</th>${band.map(grade=>`<th scope="col">${materialFamily==='point'?'单颗价格':grade+' 段'}</th>`).join('')}</tr></thead><tbody>${materials.map(material=>`<tr data-run-key="material:${esc(material.id)}"><th scope="row">${esc(material.name)}</th>${band.map(grade=>{if(material.family!=='gem'&&grade>15)return '<td>—</td>';const price=EquipmentValuation.resolveMaterialPrice(material,grade,entry);return `<td><button class="material-price-cell ${price?.source==='custom'?'custom':''}" data-material-edit="${esc(material.id)}" data-material-grade="${grade}" data-material-server-id="${esc(selected.id)}" aria-label="修改${esc(selected.name)}${esc(material.name)}${material.family==='point'?'单颗':grade+'段'}价格"><strong>${price?valuationAmount(price.priceCents):'—'}</strong><small>${!price&&entry?.quotes[material.id]?.[grade]?.priceCents<=1000?'门槛价 · 缺少基准':materialSourceLabel(price)}</small>${price?.source==='computed'?`<small>基于 ${price.basisGrade} 段${price.basisSource==='custom'?'用户定价':''}</small>`:''}</button></td>`;}).join('')}</tr>`).join('')}</tbody></table></div>`:'<p class="setting-help">暂无可用于材料报价的角色，请先添加搜索角色。</p>'}</section>`;
 }
 function materialsView(){return heading('材料价格','')+materialPricesView();}
 function openMaterialPriceEditor(serverId,materialId,grade){
@@ -94,8 +136,13 @@ function equipmentValuationRow(taskId,itemId,currentItem,{skipReview=false}={}){
   if(target.kind==='sword'&&EquipmentValuation.skipReason(target)||!target.attributeValuation&&target.price<50)return {task,result,row:{...row,target,skipped:true,estimateCents:null,sampleEstimateCents:null,marketReferenceCents:null,error:target.kind==='sword'?EquipmentValuation.skipReason(target):'挂牌价低于50元，不估价'}};
   // Stored estimates and streamed results can outlive a price update or cross
   // the fifth-day boundary. Always apply the current target cap at display time.
-  const pricing=EquipmentValuation.suggestedPrice(target,row.sampleEstimateCents??row.estimateCents);
-  const latestRow={...row,target,...pricing,calculatedEstimateCents:pricing.estimateCents,marketReferenceCents:row.sampleEstimateCents??null,attributeFocus:EquipmentValuation.attributeFocus(target)};const priced=typeof withSoldValuation==='function'?withSoldValuation(task,latestRow):latestRow;
+  const asking=EquipmentValuation.targetAskingCents(target),upper=row.superiorListing;
+  const listingUpperCents=row.listingUpperCents!=null&&asking!=null&&upper&&
+   upper.upperCents<asking&&Math.round(upper.sample.price*100)+upper.feeDifferenceCents<asking&&
+   EquipmentValuation.listingDiscount(upper.sample.valuationMeta).remainingDays!==0?row.listingUpperCents:null;
+  const ordinary=row.supportedPriceCents!=null?Math.round(row.supportedPriceCents*.95):row.sampleEstimateCents??row.estimateCents;
+  const pricing=EquipmentValuation.suggestedPrice(target,ordinary==null?null:Math.min(ordinary,listingUpperCents??Infinity));
+  const latestRow={...row,target,listingUpperCents,superiorListing:upper&&listingUpperCents==null?{...upper,evidenceRole:'superior-comparison'}:upper,...pricing,calculatedEstimateCents:pricing.estimateCents,marketReferenceCents:row.sampleEstimateCents??null,attributeFocus:EquipmentValuation.attributeFocus(target)};const priced=typeof withSoldValuation==='function'?withSoldValuation(task,latestRow):latestRow;
   const review=!skipReview&&!record.running&&record.secondaryReview?.version===ValuationReview.VERSION?record.secondaryReview.items?.[itemId]:null;
   return {task,result,row:review?ValuationReview.apply(priced,review,id=>equipmentValuationRow(taskId,id,undefined,{skipReview:true})?.row):priced};
  }}return null;
@@ -142,7 +189,7 @@ function equipmentEstimateView(task){
 function valuationFormulaNumber(cents){return (Number(cents)/100).toLocaleString('zh-CN',{maximumFractionDigits:2});}
 function valuationEvidenceRole(ref){
  if(ref.evidenceRole==='aged-anchor')return `定价基准 · ${ref.priceSupportCount||0} 件相近报价 · 挂牌超过 7 天`;
- return {'target-price-anchor':'定价基准 · 折算价与本件挂牌价相差不超过10%',anchor:'定价基准',support:'价格佐证',isolated:'孤立低价 · 挂牌时长不足或未知，待观察','sparse-anchor':'样本不足 5 件 · 最低折算价基准',comparison:'对照报价'}[ref.evidenceRole]||'';
+ return {'superior-cap':'属性完全占优 · 挂牌上限参考','superior-comparison':'属性完全占优 · 仅作对照','target-price-anchor':'定价基准 · 折算价与本件挂牌价相差不超过10%',anchor:'定价基准',support:'价格佐证',isolated:'孤立低价 · 挂牌时长不足或未知，待观察','sparse-anchor':'样本不足 5 件 · 最低折算价基准',comparison:'对照报价'}[ref.evidenceRole]||'';
 }
 function valuationSampleMeta(ref,at=Date.now()){
  const sample=ref.sample,collect=String(sample.collectCount??''),count=/^\d+$/.test(collect)?collect:'未提供';
@@ -176,7 +223,7 @@ function valuationSupportedFormula(row){
  if(row.insufficientSamples)return `<p class="valuation-warning">${esc(row.insufficientReason)}</p>`;
  const required=row.requiredSupportCount||((row.availableCount??row.count)<5?1:2);
  if(row.estimateCents==null)return row.lowestPriceCents!=null?`<p class="valuation-warning">最低折算报价 ${valuationAmount(row.lowestPriceCents)} · 缺少${required}件相近报价佐证，且无超过 7 天的挂牌依据</p>`:'';
- const formula=row.supportedPriceCents!=null?`${valuationAmount(row.supportedPriceCents)} × 95% = ${valuationAmount(row.sampleEstimateCents)}`:valuationAmount(row.sampleEstimateCents??row.estimateCents);
+ const formula=row.supportedPriceCents!=null?`${valuationAmount(row.supportedPriceCents)} × 95% = ${valuationAmount(Math.round(row.supportedPriceCents*.95))}`:valuationAmount(row.sampleEstimateCents??row.estimateCents);
  return `<div class="valuation-mean-formula" aria-label="参考价公式">${row.supportedPriceCents!=null?(row.supportBasis==='target-price'?'与本件挂牌价相近的最低折算价':row.supportBasis==='listing-age'?'最低参考折算价':'有佐证的最低折算价'):'样本估价'} ${formula}</div>${row.supportBasis==='listing-age'?`<p class="valuation-warning">${row.supportCount||0} 件相近报价 · 已挂牌超过 7 天</p>`:''}${row.isolatedLowCents!=null?`<p class="valuation-warning">孤立低价 ${valuationAmount(row.isolatedLowCents)} · 挂牌时长不足或未知，待观察</p>`:''}`;
 }
 function valuationListingFormula(row){
@@ -185,12 +232,12 @@ function valuationListingFormula(row){
  if(row.belowComparableAsk)return '<p class="valuation-warning">低于同类在售价格</p>';
  if(row.priceCapCents==null)return '';
  const percent=Number((row.targetListing.timeFactor*100).toFixed(2));
- return `<div class="valuation-mean-formula" aria-label="时长限价公式">建议价 = min(样本估价 ${valuationAmount(row.sampleEstimateCents)}, 本件挂牌 ${valuationAmount(Math.round(row.target.price*100))} × ${percent}%) = <strong>${valuationAmount(row.precise?row.calculatedEstimateCents:row.estimateCents)}</strong></div>`;
+ return `<div class="valuation-mean-formula" aria-label="时长限价公式">建议价 = min(样本估价 ${valuationAmount(row.sampleEstimateCents)}, 本件挂牌 ${valuationAmount(Math.round(row.target.price*100))} × ${percent}%) = <strong>${valuationAmount(Math.min(row.priceCapCents,row.sampleEstimateCents))}</strong></div>`;
 }
 function openEquipmentValuationEvidence(taskId,itemId){
- const found=equipmentValuationRow(taskId,itemId);if(!found)return;const {task,result,row}=found,references=row.references||[],number=valuationFormulaNumber;
+ const found=equipmentValuationRow(taskId,itemId);if(!found)return;const {task,result,row}=found,references=[...(row.references||[]),...(row.superiorListing?[row.superiorListing]:[])],number=valuationFormulaNumber;
  const traits=row.traits||{effects:[],skills:[]},names=[...traits.effects.map(id=>EquipmentValuation.IMPORTANT_EFFECTS[id]),...traits.skills.map(id=>EquipmentValuation.IMPORTANT_SKILLS[id]),...EquipmentValuation.importantSuits(row.target).map(suit=>'套装·'+suit.name)];
- openModal(`<div class="modal-head"><h2 id="dialog-title">${esc(row.target.name)} · 估价依据</h2><button class="icon-button" data-action="close" aria-label="关闭">${icon('close')}</button></div><div class="valuation-evidence-total"><div><span>${row.precise?'精确估价':row.secondaryReview?.comparisonOnly?'同任务对比':row.secondaryReview?.status==='bounded'?'复核参考价':row.degraded?'降级估价':row.rough?'粗略估价':'参考估价'}</span><strong>${row.insufficientSamples?'样本不足':row.secondaryReview?.comparisonOnly?'仅有对比依据':row.estimateCents==null?'暂无估价':valuationAmount(row.estimateCents)}</strong></div><span>${row.count||0} 件样本${row.count<valuationSampleRequirement(row)?' · 不足 '+valuationSampleRequirement(row)+' 件':''}</span></div>${valuationReviewEvidenceHtml(row,task)}${typeof soldValuationEvidenceHtml==='function'?soldValuationEvidenceHtml(row,task):''}${row.samplingMode==='ranked'?'<p class="valuation-evidence-meta">指定服务器采样 · 按热度顺序，最多第三梯队</p>':''}${valuationFocusNote(row)}${row.missingCrossFeeCount?`<p class="valuation-warning">样本不足，补入 ${row.missingCrossFeeCount} 件缺少跨服费的匹配商品，区服年限未确认。</p>`:''}${EquipmentValuation.isMixedGems(row.target)?`<p class="valuation-warning">${esc(EquipmentValuation.mixedGemWarning(row.target))}</p>`:''}${valuationSupportedFormula(row)}${valuationListingFormula(row)}${row.degraded?`<div class="valuation-downgrade-note">无精确样本 · 忽略${esc((row.ignoredEffects||[]).map(id=>EquipmentValuation.IMPORTANT_EFFECTS[id]).join('、'))}</div>`:''}<div class="valuation-evidence-meta"><span>${names.length?esc(names.join(' · ')):''}</span><span>${dateTime(result.sampledAt||result.at)}${result.cached?' · 缓存':''}</span></div>${row.error?`<p class="valuation-warning">${esc(row.error)}</p>`:''}${(result.warnings||[]).map(w=>`<p class="valuation-warning">${esc(w)}</p>`).join('')}${row.refreshEligible&&equipmentCanRefresh(result)?`<button type="button" class="button secondary" data-valuation-refresh="${esc(result.group.kindId+':'+result.group.level)}" data-valuation-task-id="${esc(task.id)}" ${busy.has(task.id)?'disabled':''}>更新全服样本</button>`:''}${Object.entries(row.targetQuotes||{}).length?`<div class="valuation-gem-quotes">${Object.entries(row.targetQuotes).map(([id,q])=>`<span>${esc(EquipmentValuation.GEM_TYPES[id]?.name||id)} ${q.grade}级 · ${valuationAmount(q.priceCents)}/颗 · ${q.source==='custom'?'用户定价':q.source==='computed'?'计算所得':'今日时价'} · ${esc(valuationServerName(q.serverId,[q.source,row.target,...(task.servers||[])]))}</span>`).join('')}</div>`:''}<div class="valuation-formula-legend">${task.category==='召唤兽装备'?'白板 = (挂牌 × 样本时间比例 − 精魄灵石 − 点化石) ÷ 失败折扣<br>换算 = 白板 × 本件失败折扣 + 本件精魄灵石 + 本件点化石<br>不计开孔；失败按等级向下取整十位。<br>':task.category==='上古玉魄'?'白板 = 挂牌 × 样本时间比例 − 样本五色灵尘<br>换算 = 白板 + 本件五色灵尘<br>不计修理失败和开孔。<br>':task.category==='灵饰'?'白板 = (挂牌 × 样本时间比例 − 星辉石 − 钟灵石) ÷ 失败折扣<br>换算 = 白板 × 本件失败折扣 + 本件星辉石 + 本件钟灵石<br>钟灵石仅计当前等级一颗，不累加低等级。<br>':'白板 = (挂牌 × 样本时间比例 − 宝石 − 开孔) ÷ 失败折扣<br>换算 = 白板 × 本件失败折扣 + 本件开孔 + 本件宝石<br>'}前 5 天不折价；第 6 天起按二次曲线加速折价，临近下架降至 80%；时间缺失不应用本件价格上限</div><div class="valuation-evidence-grid">${references.map((ref,index)=>valuationSampleCard(ref,index,task,row.supportCount)).join('')}</div>`,'valuation-evidence-modal');
+ openModal(`<div class="modal-head"><h2 id="dialog-title">${esc(row.target.name)} · 估价依据</h2><button class="icon-button" data-action="close" aria-label="关闭">${icon('close')}</button></div><div class="valuation-evidence-total"><div><span>${row.precise?'精确估价':row.secondaryReview?.comparisonOnly?'同任务对比':row.secondaryReview?.status==='bounded'?'复核参考价':row.degraded?'降级估价':row.rough?'粗略估价':'参考估价'}</span><strong>${row.insufficientSamples?'样本不足':row.secondaryReview?.comparisonOnly?'仅有对比依据':row.estimateCents==null?'暂无估价':valuationAmount(row.estimateCents)}</strong></div><span>${row.count||0} 件样本${row.count<valuationSampleRequirement(row)?' · 不足 '+valuationSampleRequirement(row)+' 件':''}</span></div>${valuationReviewEvidenceHtml(row,task)}${typeof soldValuationEvidenceHtml==='function'?soldValuationEvidenceHtml(row,task):''}${row.samplingMode==='ranked'?'<p class="valuation-evidence-meta">指定服务器采样 · 按热度顺序，最多第三梯队</p>':''}${valuationFocusNote(row)}${row.missingCrossFeeCount?`<p class="valuation-warning">样本不足，补入 ${row.missingCrossFeeCount} 件缺少跨服费的匹配商品，区服年限未确认。</p>`:''}${EquipmentValuation.isMixedGems(row.target)?`<p class="valuation-warning">${esc(EquipmentValuation.mixedGemWarning(row.target))}</p>`:''}${valuationSupportedFormula(row)}${row.listingUpperCents!=null?`<p>更优在售样本 · 按本件配置及跨服费差额换算，上限 ${valuationAmount(row.listingUpperCents)}</p>`:''}${valuationListingFormula(row)}${row.degraded?`<div class="valuation-downgrade-note">无精确样本 · 忽略${esc((row.ignoredEffects||[]).map(id=>EquipmentValuation.IMPORTANT_EFFECTS[id]).join('、'))}</div>`:''}<div class="valuation-evidence-meta"><span>${names.length?esc(names.join(' · ')):''}</span><span>${dateTime(result.sampledAt||result.at)}${result.cached?' · 缓存':''}</span></div>${row.error?`<p class="valuation-warning">${esc(row.error)}</p>`:''}${(result.warnings||[]).map(w=>`<p class="valuation-warning">${esc(w)}</p>`).join('')}${row.refreshEligible&&equipmentCanRefresh(result)?`<button type="button" class="button secondary" data-valuation-refresh="${esc(result.group.kindId+':'+result.group.level)}" data-valuation-task-id="${esc(task.id)}" ${busy.has(task.id)?'disabled':''}>更新全服样本</button>`:''}${Object.entries(row.targetQuotes||{}).length?`<div class="valuation-gem-quotes">${Object.entries(row.targetQuotes).map(([id,q])=>`<span>${esc(EquipmentValuation.GEM_TYPES[id]?.name||id)} ${q.grade}级 · ${valuationAmount(q.priceCents)}/颗 · ${q.source==='custom'?'用户定价':q.source==='computed'?'计算所得':'今日时价'} · ${esc(valuationServerName(q.serverId,[q.source,row.target,...(task.servers||[])]))}</span>`).join('')}</div>`:''}<div class="valuation-formula-legend">${task.category==='召唤兽装备'?'白板 = (挂牌 × 样本时间比例 − 精魄灵石 − 点化石) ÷ 失败折扣<br>换算 = 白板 × 本件失败折扣 + 本件精魄灵石 + 本件点化石<br>不计开孔；失败按等级向下取整十位。<br>':task.category==='上古玉魄'?'白板 = 挂牌 × 样本时间比例 − 样本五色灵尘<br>换算 = 白板 + 本件五色灵尘<br>不计修理失败和开孔。<br>':task.category==='灵饰'?'白板 = (挂牌 × 样本时间比例 − 星辉石 − 钟灵石) ÷ 失败折扣<br>换算 = 白板 × 本件失败折扣 + 本件星辉石 + 本件钟灵石<br>钟灵石仅计当前等级一颗，不累加低等级。<br>':'白板 = (挂牌 × 样本时间比例 − 宝石 − 开孔) ÷ 失败折扣<br>换算 = 白板 × 本件失败折扣 + 本件开孔 + 本件宝石<br>'}前 5 天不折价；第 6 天起按二次曲线加速折价，临近下架降至 80%；时间缺失不应用本件价格上限</div><div class="valuation-evidence-grid">${references.map((ref,index)=>valuationSampleCard(ref,index,task,row.supportCount)).join('')}</div>`,'valuation-evidence-modal');
  const modal=document.querySelector('.valuation-evidence-modal');if(modal){modal.valuationEvidence={task,references};void loadValuationSampleCards(modal,task,references);}
 }
 document.addEventListener('click',event=>{
@@ -227,7 +274,7 @@ async function runEquipmentValuation(task,run,signal,{refreshGroup,refreshToken,
  let signature=equipmentEstimateSignature(task);const baseSignature=equipmentEstimateBaseSignature(task),record={taskId:task.id,signature,at:Date.now(),running:true,results:refreshGroup||resume?[...(equipmentEstimateRecords.get(task.id)?.results||[])]:[],error:'',total:0,index:0};equipmentEstimateRecords.set(task.id,record);run.valuationRunning=true;run.valuationStartedAt=record.at;render();
  const active=()=>!run.retired&&equipmentEstimateRecords.get(task.id)===record&&state.tasks.some(t=>t.id===task.id&&equipmentEstimateSignature(t)===signature);
  try{
-  await loadMaterialPrices();signal.throwIfAborted();if(equipmentEstimateRecords.get(task.id)!==record||!state.tasks.some(t=>t.id===task.id&&equipmentEstimateBaseSignature(t)===baseSignature))return;signature=equipmentEstimateSignature(task);record.signature=signature;if(!active())return;
+  await loadMaterialPrices(task,signal);signal.throwIfAborted();if(equipmentEstimateRecords.get(task.id)!==record||!state.tasks.some(t=>t.id===task.id&&equipmentEstimateBaseSignature(t)===baseSignature))return;signature=equipmentEstimateSignature(task);record.signature=signature;if(!active())return;
   if(valuationSettingsError)throw Error('请先修复全局装备估价设置：'+valuationSettingsError);
   const groups=equipmentValuationRules(task).groups(task,run.currentItems||run.items||[]);if(!groups.length)throw Error('没有可估价的装备分组，请限定装备类型和等级');const batches=groups.map(group=>({group,rows:(run.currentItems||run.items||[]).filter(item=>String(item.equipmentKindId)===String(group.kindId)&&Number(item.level)===group.level)})).filter(batch=>batch.rows.length&&(!refreshGroup||batch.group.kindId+':'+batch.group.level===refreshGroup));if(!batches.length)throw Error('本次搜索没有可估价的装备商品');record.total=batches.length;
   for(const [index,{group,rows}] of batches.entries()){

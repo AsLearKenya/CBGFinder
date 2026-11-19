@@ -1,7 +1,7 @@
 /* Local second pass over a completed task. Derived bounds never become anchors. */
 (function(root,factory){const api=factory(typeof module==='object'&&module.exports?require('./equipment-valuation.js'):root.EquipmentValuation,typeof module==='object'&&module.exports?require('./lingshi-valuation.js'):root.LingshiValuation,typeof module==='object'&&module.exports?require('./yupo-valuation.js'):root.YupoValuation,typeof module==='object'&&module.exports?require('./pet-equipment-valuation.js'):root.PetEquipmentValuation);if(typeof module==='object'&&module.exports)module.exports=api;else root.ValuationReview=api;})(globalThis,function(B,L,Y,P){
  'use strict';
- const VERSION=2;
+ const VERSION=3;
  const sumRows=rows=>rows.reduce((o,r)=>{o[r.label]=(o[r.label]||0)+r.value;return o;},{});
  const rowKey=rows=>rows.map(r=>r.label).sort().join('|');
  function fingerprint(row){return JSON.stringify([row.estimateCents,row.sampleEstimateCents,row.rough,row.precise,row.degraded,row.insufficientSamples,row.count,row.target]);}
@@ -81,6 +81,11 @@
  function apply(row,result,lookup){
   if(!rough(row)||!Number.isFinite(row.target?.price)||row.target.price<200||!result||result.fingerprint!==fingerprint(row))return row;
   for(const ref of [result.lower,result.upper].filter(Boolean))if(fingerprint(lookup(ref.id)||{})!==ref.fingerprint)return row;
+  const caps=[row.soldUpperEvidence?.convertedCents,row.listingUpperCents].filter(Number.isSafeInteger);
+  if(result.estimateCents!=null&&caps.length){
+   const cap=Math.min(...caps);
+   result=result.lowerCents>cap?{...result,status:'conflict',comparisonOnly:true,estimateCents:null}:{...result,upperCents:Math.min(result.upperCents??cap,cap),estimateCents:Math.min(result.estimateCents,cap)};
+  }
   const next={...row,secondaryReview:result,originalEstimateCents:row.estimateCents,estimateCents:result.estimateCents,rough:true,precise:false,insufficientSamples:false};
   return B.enforceRoughValidity(next);
  }

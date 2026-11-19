@@ -1,9 +1,18 @@
 (function(root,factory){const api=factory(typeof module==='object'&&module.exports?require('./equipment-attribute-focus.js'):root.EquipmentAttributeFocus,typeof module==='object'&&module.exports?require('./equipment-openings.js'):root.EquipmentOpenings,typeof module==='object'&&module.exports?require('./lingshi.js'):root.Lingshi,typeof module==='object'&&module.exports?require('./pet-equipment-valuation.js'):root.PetEquipmentValuation);if(typeof module==='object'&&module.exports)module.exports=api;else root.EquipmentValuation=api;})(typeof globalThis==='object'?globalThis:this,function(AttributeFocus,EquipmentOpenings,Lingshi,PetValuation){
  'use strict';
- const COMPARISON_VERSION=49;
+ const COMPARISON_VERSION=50;
  const STORAGE_KEY='cbg:equipment-valuation:v1';
  const GEM_TYPES=Object.freeze({'1':{name:'红玛瑙',type:'4011'},'2':{name:'太阳石',type:'4002'},'3':{name:'舍利子',type:'4012'},'4':{name:'光芒石',type:'4004'},'5':{name:'月亮石',type:'4003'},'6':{name:'黑宝石',type:'4010'},'7':{name:'神秘石',type:null},'12':{name:'翡翠石',type:'4249'},'4006':{name:'红宝石',type:null},'4007':{name:'黄宝石',type:null},'4008':{name:'蓝宝石',type:null},'4009':{name:'绿宝石',type:null}});
  const MATERIALS=Object.freeze([...Object.entries(GEM_TYPES).filter(([,gem])=>gem.type!==null).map(([gemId,gem])=>({id:gemId,...gem,family:'gem'})),{id:'starlight',name:'星辉石',type:'4244',family:'starlight'},{id:'dust',name:'五色灵尘',type:'61719',family:'dust'},...Lingshi.CLOCK_TYPES,...PetValuation.MATERIALS]);
+ const MATERIAL_FAMILIES=Object.freeze(['gem','starlight','clock','dust','jingpo','point']);
+ const VALUATION_MATERIALS=Object.freeze({'装备':['gem'],'灵饰':['starlight','clock'],'上古玉魄':['dust'],'召唤兽装备':['jingpo','point']});
+ async function waitForMaterial(work,signal){
+  if(!work||!signal)return work;
+  signal.throwIfAborted();
+  let cancel;
+  const aborted=new Promise((_,reject)=>{cancel=()=>reject(signal.reason);signal.addEventListener('abort',cancel,{once:true});});
+  try{return await Promise.race([work,aborted]);}finally{signal.removeEventListener('abort',cancel);}
+ }
  function materialMaxGrade(material){const family=typeof material==='string'?material:material.family;return family==='point'?1:family==='gem'?20:family==='clock'?8:15;}
  function marketGrades(material){return material.family==='point'?[1]:material.family==='clock'?[6]:MARKET_GRADES;}
  function materialUnits(family,grade){
@@ -285,6 +294,11 @@
    const matches=finite&&additions.every(r=>!r.preferred||r.sample>=r.target-1)&&(!total.ignorePower&&delta>=total.unrestrictedTotalGain||delta>=total.wideMinimumDelta&&additions.every(r=>Math.abs(r.sample-r.target)<=r.alternativeTolerance)||delta>=total.minimumDelta&&additions.every(r=>Math.abs(r.sample-r.target)<=r.tolerance));
    for(const row of [total,...additions])row.matches=matches;
   }
+  if(!rows.some(row=>row.key==='addon:negative')){
+   const penalty={key:'addon:negative',label:ADDITIONS.negative,ignorePower:physicalTotal(target,rules)||rules.some(r=>r.physicalPower)};
+   const n=ruleValue(sample,penalty);
+   if(n<0)rows.push({...penalty,target:0,sample:n,matches:true});
+  }
   return rows;
  }
  const IMPORTANT_EFFECTS={'1':'无级别限制','2':'简易','3':'愤怒','5':'永不磨损','7':'神佑','9':'坚固','12':'专注','14':'易修理'};
@@ -395,7 +409,7 @@
  }
  function supportedComparables(target,samples,rules,quotes,value=defaults(),matcher=similar,now=Date.now()){
   const candidates=comparableCandidates(target,samples,rules,quotes,value,matcher);
-  return supportedPrices(candidates.valid,{targetPriceCents:targetAskingCents(target),sampleGoal:sampleRequirement(target),excluded:candidates.excluded,now,isExact:row=>exactAttributes(target,row.sample,rules)});
+  return marketPrices(candidates.valid.map(row=>matcher===similar?row:{...row,downgraded:true}),target,value,sample=>evaluate({...target.valuationMeta,baseCents:sample.baseCents,level:Number(target.level),quotes},value),{excluded:candidates.excluded,now,isExact:row=>exactAttributes(target,row.sample,rules)});
  }
  function targetAskingCents(target){return target&&!target.attributeValuation&&(!target.carriedTarget||target.independentListing)&&Number.isFinite(target.price)&&target.price>0?Math.round(target.price*100):null;}
  function enforceRoughValidity(row){
@@ -405,6 +419,69 @@
   return {...row,estimateCents:null,insufficientSamples:true,invalidEstimateCents:estimate,insufficientReason:'粗略估价溢价率低于−20%，样本不足'};
  }
  function sampleRequirement(target){return target?.samplingMinimum===5?5:(targetAskingCents(target)??0)>=500000?3:5;}
+ // Only comparable, priced dimensions can establish strict dominance.
+ function superiorAttributes(comparison){
+  const rows=comparison?.filter(row=>!row.ignoreForQuality)||[];
+  return rows.every(row=>Number.isFinite(row.target)&&Number.isFinite(row.sample)&&row.sample>=row.target)
+   &&rows.some(row=>row.sample>row.target);
+ }
+ function feeDifference(target,sample){
+  const fee=item=>{
+   if(sample.buyerServerId!=null&&String(item.serverId)===String(sample.buyerServerId))return 0;
+   const cents=item.valuationMeta?.crossFeeCents;
+   return cents>0?cents:null;
+  };
+  const a=fee(target),b=fee(sample);
+  if(Number.isSafeInteger(a)&&Number.isSafeInteger(b))return b-a;
+  return target.serverId!=null&&String(target.serverId)===String(sample.serverId)?0:null;
+ }
+ function marketPrices(input,target,config,convert,options={}){
+  const now=options.now??Date.now(),ordinary=[],better=[];
+  for(const row of input){
+   if(!row.downgraded&&superiorAttributes(row.comparison))better.push(row);
+   else ordinary.push(row);
+  }
+  const asking=targetAskingCents(target);
+  const result=supportedPrices(ordinary,{...options,now,targetPriceCents:asking,sampleGoal:sampleRequirement(target)});
+  if(!better.length)return result;
+  // Compare actual offers at the target configuration, without a listing-age markdown.
+  const offers=[],observations=[];
+  for(const row of [...ordinary,...better]){
+   const item=row.sample,age=listingDiscount(item.valuationMeta,now);
+   if(age.remainingDays===0)continue;
+   const superior=!row.downgraded&&superiorAttributes(row.comparison);
+   const fee=feeDifference(target,item),adjustments=item.adjustments;
+   if(fee===null||!Number.isFinite(item.price)||!adjustments)continue;
+   let base;
+   try{base=sampleBase({...item,valuationMeta:{...item.valuationMeta,expiresAt:null}},adjustments.uncappedGemCents,config,now,adjustments.clockCents);}catch{continue;}
+   const normalized=convert(base),price=normalized.totalCents+fee;
+   if(price<=0)continue;
+   observations.push(price);
+   if(superior)offers.push({...row,sample:{...base,valuationMeta:item.valuationMeta},converted:normalized,listingDays:age.listingDays,upperCents:price,feeDifferenceCents:fee,cheaper:asking!==null&&Math.round(item.price*100)+fee<asking&&price<asking});
+  }
+  offers.sort((a,b)=>a.upperCents-b.upperCents);
+  const needed=asking>=500000||observations.length<5?1:2;
+  observations.sort((a,b)=>a-b);
+  function corroborated(ref){
+   if(!ref.cheaper)return false;
+   if(ref.listingDays>7)return true;
+   let first=0,end=observations.length;
+   while(first<end){
+    const mid=Math.floor((first+end)/2);
+    if(observations[mid]*120<ref.upperCents*100)first=mid+1;
+    else end=mid;
+   }
+   // The offer itself is one observation. Require additional independent quotes.
+   return observations[first+needed]*100<=ref.upperCents*120;
+  }
+  const upper=offers.find(corroborated);
+  const evidence=upper||offers[0]||better.find(r=>listingDiscount(r.sample.valuationMeta,now).remainingDays!==0);
+  if(!evidence)return result;
+  const cap=upper?.upperCents??null;
+  return {...result,superiorListing:{...evidence,evidenceRole:upper?'superior-cap':'superior-comparison'},listingUpperCents:cap,
+   estimateCents:result.estimateCents===null?null:Math.min(result.estimateCents,cap??Infinity),
+   error:result.count?result.error:'仅有属性更优的在售对照，缺少定价样本'};
+ }
  function supportedPrices(input,{excluded=0,now=Date.now(),isExact=()=>false,targetPriceCents=null,sampleGoal=null}={}){
   const valid=input.filter(row=>listingDiscount(row.sample.valuationMeta,now).remainingDays!==0).sort((a,b)=>a.converted.totalCents-b.converted.totalCents||String(a.sample.id).localeCompare(String(b.sample.id)));excluded+=input.length-valid.length;
   const ages=valid.map(row=>listingDiscount(row.sample.valuationMeta,now));
@@ -427,7 +504,8 @@
   const exact=supportedComparables(target,samples,rules,quotes,value,similar,now);if(exact.count)return {...exact,degraded:false,ignoredEffects:[]};
   for(const tier of [1,2,3]){
    const result=supportedComparables(target,samples,rules,quotes,value,(t,s,r)=>downgradeTier(t,s,r)?.length===tier,now);
-   if(result.count){const references=result.references.map(row=>({...row,ignoredEffects:downgradeTier(target,row.sample,rules)}));return {...result,references,degraded:true,ignoredEffects:[...new Set(references.flatMap(row=>row.ignoredEffects))]};}
+   if(result.count){const references=result.references.map(row=>({...row,ignoredEffects:downgradeTier(target,row.sample,rules)}));return {...result,references,superiorListing:exact.superiorListing,listingUpperCents:exact.listingUpperCents,
+    estimateCents:result.estimateCents===null?null:Math.min(result.estimateCents,exact.listingUpperCents??Infinity),degraded:true,ignoredEffects:[...new Set(references.flatMap(row=>row.ignoredEffects))]};}
   }
   return {...exact,degraded:false,ignoredEffects:[]};
  }
@@ -450,5 +528,5 @@
   valid.sort((a,b)=>a.converted.totalCents-b.converted.totalCents||a.sample.price-b.sample.price||String(a.sample.id).localeCompare(String(b.sample.id)));
   return {count:valid.length,excluded,best:valid[0]||null};
  }
- return {PHYSICAL_POWER_SPLIT,enforceRoughValidity,sampleRequirement,CLOCK_PRICE_GROUPS,clockPricePeers,targetAskingCents,physicalTotal,positiveAdditionKeys,gemCountsForItem,inferGemCounts,restoreInitialMetrics,isMixedGems,mixedGemWarning,isRoleExclusive,skipReason,supportedPrices,skillValued,IMPORTANT_SUITS,SUIT_ATTRIBUTE_GROUPS,SUIT_VALUE_GROUPS,comparisonSuits,importantSuits,materialMaxGrade,marketGrades,MARKET_GRADES,resolveMaterialPrice,MATERIALS,materialUnits,materialPrice,repairFailures,repairSampleMax,repairGroup,attributeFocus,actualAdditionKeys,actualComparisonRules,ruleValue,listingDiscount,suggestedPrice,NECKLACE_SPIRIT_RANGES,metricBounds,exactAttributes,COMPARISON_VERSION,STORAGE_KEY,GEM_TYPES,WEAPON_GROUPS,defaults,settings,load,save,repairFactor,holeValue,capGemValue,gemValue,evaluate,expandFilters,sampleBase,confidence,summarize,groups,METRICS,comparisonRules,metrics,comparisons,similar,comparisonFilters,cheapestComparable,IMPORTANT_EFFECTS,IMPORTANT_SKILLS,importantTraits,traitKey,parameterKey,targetBox,rangeCovers,planRanges,averageComparables,supportedComparables,DOWNGRADABLE_EFFECTS,downgradeVariants,downgradeTier,estimateComparables};
+ return {marketPrices,superiorAttributes,waitForMaterial,MATERIAL_FAMILIES,VALUATION_MATERIALS,PHYSICAL_POWER_SPLIT,enforceRoughValidity,sampleRequirement,CLOCK_PRICE_GROUPS,clockPricePeers,targetAskingCents,physicalTotal,positiveAdditionKeys,gemCountsForItem,inferGemCounts,restoreInitialMetrics,isMixedGems,mixedGemWarning,isRoleExclusive,skipReason,supportedPrices,skillValued,IMPORTANT_SUITS,SUIT_ATTRIBUTE_GROUPS,SUIT_VALUE_GROUPS,comparisonSuits,importantSuits,materialMaxGrade,marketGrades,MARKET_GRADES,resolveMaterialPrice,MATERIALS,materialUnits,materialPrice,repairFailures,repairSampleMax,repairGroup,attributeFocus,actualAdditionKeys,actualComparisonRules,ruleValue,listingDiscount,suggestedPrice,NECKLACE_SPIRIT_RANGES,metricBounds,exactAttributes,COMPARISON_VERSION,STORAGE_KEY,GEM_TYPES,WEAPON_GROUPS,defaults,settings,load,save,repairFactor,holeValue,capGemValue,gemValue,evaluate,expandFilters,sampleBase,confidence,summarize,groups,METRICS,comparisonRules,metrics,comparisons,similar,comparisonFilters,cheapestComparable,IMPORTANT_EFFECTS,IMPORTANT_SKILLS,importantTraits,traitKey,parameterKey,targetBox,rangeCovers,planRanges,averageComparables,supportedComparables,DOWNGRADABLE_EFFECTS,downgradeVariants,downgradeTier,estimateComparables};
 });

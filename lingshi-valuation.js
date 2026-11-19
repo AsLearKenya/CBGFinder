@@ -38,7 +38,7 @@
    const total=values.reduce((n,r)=>n+r.value,0),sampleTotal=matches.reduce((n,r)=>n+r.value,0);
    const allowed=tolerance(label),bounds=Array.isArray(allowed)?allowed:[-allowed,allowed],delta=sampleTotal-total;
    if(delta<bounds[0]||delta>bounds[1])return null;
-   rows.push({label:L.shortName(label)+(values.length>1?'合计（'+values.length+'条）':''),target:total,sample:sampleTotal});
+   rows.push({...(SCORE[label]===0?{ignoreForQuality:true}:{}),label:L.shortName(label)+(values.length>1?'合计（'+values.length+'条）':''),target:total,sample:sampleTotal});
   }
   return rows;
  }
@@ -73,12 +73,12 @@
     for(const [label,values] of groupRows(a.added)){
      const same=b.added.filter(r=>r.label===label),tolerance=TOL[label]??Infinity;
      if(values.length>1){const comparison=pairRows(values,same,()=>tolerance);if(!comparison)return null;rows.push(...comparison);}
-     else if(same.length){const found=same.find(r=>Number.isFinite(r.value)&&Math.abs(r.value-values[0].value)<=tolerance);if(!found)return null;rows.push({label:L.shortName(label),target:values[0].value,sample:found.value});}
+     else if(same.length){const found=same.find(r=>Number.isFinite(r.value)&&Math.abs(r.value-values[0].value)<=tolerance);if(!found)return null;rows.push({...(SCORE[label]===0?{ignoreForQuality:true}:{}),label:L.shortName(label),target:values[0].value,sample:found.value});}
      else rows.push({label:L.shortName(label),target:values[0].value,sample:'更高／同档属性'});
     }
    }
   }
-  if(!rows)return null;if(sharedMain)return rows.map(r=>r.label.startsWith(L.shortName(a.main.label))?{...r,label:L.shortName(a.main.label)+'合计（含主属性）'}:r);return [{label:'主属性 · '+L.shortName(a.main.label)+(ignoreMainValue?'（不限制数值）':''),target:a.main.value,sample:b.main.value},...rows];
+  if(!rows)return null;if(sharedMain)return rows.map(r=>r.label.startsWith(L.shortName(a.main.label))?{...r,label:L.shortName(a.main.label)+'合计（含主属性）'}:r);return [{label:'主属性 · '+L.shortName(a.main.label)+(ignoreMainValue?'（不限制数值）':''),...(ignoreMainValue?{ignoreForQuality:true}:{}),target:a.main.value,sample:b.main.value},...rows];
  }
  function starCents(grade,quotes,settings){if(!Number.isInteger(grade)||grade<0||grade>15)throw Error('缺少有效精炼等级');let total=0;for(let n=1;n<=grade;n++){const q=quotes[n];if(!q||!Number.isSafeInteger(q.priceCents))throw Error('缺少'+n+'级星辉石报价');total+=q.priceCents;}return Math.round(total*B.settings(settings).gemDiscount/100);}
  function clockCents(stone,quote){if(!L.clockValued(stone))return 0;if(!stone.id||!Number.isInteger(stone.grade)||stone.grade<1||stone.grade>8)throw Error('缺少有效钟灵石类型或等级');if(!Number.isSafeInteger(quote?.priceCents)||quote.priceCents<=0)throw Error('缺少'+stone.grade+'级'+stone.name+'钟灵石报价');return quote.priceCents;}
@@ -86,7 +86,7 @@
  function estimate(target,samples,quotes,settings,now=Date.now(),stoneQuote=null){
   const stoneCents=clockCents(meta(target)?.stone,stoneQuote);
   const error=reason(target);if(error)return {target,count:0,estimateCents:null,skipped:true,error};const gemCents=starCents(meta(target).grade,quotes,settings);let selected=null;const combined=new Map();
-  for(const tier of [...new Set(plans(target).map(p=>p.tier))]){const found=new Map();for(const p of plans(target).filter(p=>p.tier===tier))for(const sample of samples){const comparison=match(target,sample,p);if(comparison&&!found.has(sample.id))found.set(sample.id,{sample,comparison,converted:convert(target,sample,gemCents,settings,stoneCents),matchGroup:p.group,ignoredSampleLabels:!front(target)&&meta(target).added.length===2?meta(sample).added.filter(r=>!meta(target).added.some(t=>t.label===r.label)).map(r=>L.shortName(r.label)):[],ignoredLabels:meta(target).added.filter(r=>!p.rows.includes(r)).map(r=>L.shortName(r.label))});}for(const [id,row] of found)if(!combined.has(id))combined.set(id,row);const result=B.supportedPrices([...combined.values()],{now,targetPriceCents:B.targetAskingCents(target),sampleGoal:B.sampleRequirement(target)});selected={...result,matchTier:tier};if(result.count>=B.sampleRequirement(target))break;}
+  for(const tier of [...new Set(plans(target).map(p=>p.tier))]){const found=new Map();for(const p of plans(target).filter(p=>p.tier===tier))for(const sample of samples){const comparison=match(target,sample,p);if(comparison&&!found.has(sample.id))found.set(sample.id,{sample,comparison,converted:convert(target,sample,gemCents,settings,stoneCents),matchGroup:p.group,ignoredSampleLabels:!front(target)&&meta(target).added.length===2?meta(sample).added.filter(r=>!meta(target).added.some(t=>t.label===r.label)).map(r=>L.shortName(r.label)):[],ignoredLabels:meta(target).added.filter(r=>!p.rows.includes(r)).map(r=>L.shortName(r.label))});}for(const [id,row] of found)if(!combined.has(id))combined.set(id,row);const result=B.marketPrices([...combined.values()],target,settings,s=>convert(target,s,gemCents,settings,stoneCents),{now});selected={...result,matchTier:tier};if(result.count>=B.sampleRequirement(target))break;}
   const pricing=B.suggestedPrice(target,selected.estimateCents,now);return {target,...selected,...pricing,rough:selected.rough||selected.count<B.sampleRequirement(target),targetQuotes:{},starQuotes:quotes,starCents:gemCents,clockCents:stoneCents,clockStone:meta(target).stone,clockQuote:stoneQuote,attributeFocus:null};
  }
  function queryTotals(item,plan){

@@ -31,17 +31,23 @@
   return {sample,converted,convertedCents:converted.totalCents};
  }
  function apply(row,task,history=[],options={}){
-  if(row?.precise)row={...row,estimateCents:row.calculatedEstimateCents,rough:row.calculatedRough,precise:false,soldEvidence:[],soldReferenceCents:null,soldMatchCount:0};
-  if(!row||row.skipped||!Number.isSafeInteger(row.estimateCents)||row.estimateCents<=0)return row;
+  if(row?.precise||row?.soldUpperEvidence)row={...row,estimateCents:row.calculatedEstimateCents,rough:row.calculatedRough,precise:false,soldUpperEvidence:null,soldEvidence:[],soldReferenceCents:null,soldMatchCount:0};
+  if(!row||row.skipped||!history.length)return row;
+  const calculated=row.estimateCents,hasEstimate=Number.isSafeInteger(calculated)&&calculated>0;
   const found=new Map();for(const entry of history){
    if(entry.status!=='sold'||!Number.isSafeInteger(entry.priceCents)||entry.priceCents<=0||!Number.isFinite(entry.confirmedAt))continue;
    const comparison=comparisons(row.target,entry.item,task);if(!comparison)continue;
-   try{const priced=convertSold(row,entry,options);if(priced.convertedCents*5<row.estimateCents*4)continue;const key=JSON.stringify([String(entry.item.serverId||''),entry.item.detailEid||entry.item.id]);if(!found.has(key))found.set(key,{...entry,...priced,comparison});}catch{/* Incomplete configuration/quotes cannot corroborate a price. */}
+   try{const priced=convertSold(row,entry,options);if(hasEstimate&&priced.convertedCents*5<calculated*4)continue;const key=JSON.stringify([String(entry.item.serverId||''),entry.item.detailEid||entry.item.id]);if(!found.has(key))found.set(key,{...entry,...priced,comparison});}catch{/* Incomplete configuration/quotes cannot corroborate a price. */}
   }
   const matches=[...found.values()].sort((a,b)=>a.convertedCents-b.convertedCents);if(!matches.length)return row;
-  const calculated=row.estimateCents,price=matches[0].convertedCents;
-  if(price>calculated)return row;
-  return {...row,precise:true,calculatedRough:row.rough,rough:false,calculatedEstimateCents:calculated,soldReferenceCents:price,soldMatchCount:matches.length,soldEvidence:matches.slice(0,5),estimateCents:price};
+  const upper=matches.find(ref=>B.superiorAttributes(ref.comparison));
+  const direct=matches.filter(ref=>!B.superiorAttributes(ref.comparison));
+  const cap=upper?.convertedCents??Infinity;
+  if(upper)row={...row,soldUpperEvidence:upper,calculatedRough:row.rough,calculatedEstimateCents:calculated,
+   estimateCents:hasEstimate?Math.min(calculated,cap):calculated};
+  const price=direct[0]?.convertedCents;
+  if(!hasEstimate||price==null||price>row.estimateCents)return row;
+  return {...row,precise:true,calculatedRough:row.rough,rough:false,calculatedEstimateCents:calculated,soldReferenceCents:price,soldMatchCount:direct.length,soldEvidence:direct.slice(0,5),estimateCents:price};
  }
  return {comparisons,convertSold,apply};
 });
