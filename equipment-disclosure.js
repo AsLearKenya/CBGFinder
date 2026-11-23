@@ -35,12 +35,33 @@
   }
   flush();return lines.join('');
  }
+ // Older listing snapshots contain plain text. Recover the visual roles of known
+ // lines without changing the attributes or their recorded values.
+ function stylePlainDescription(source,category){
+  if(/#(?:[YWRGBK]|c[0-9a-f]{6})/i.test(source.replace(/#r/g,'')))return source;
+  let refined=false,effect=false;
+  return source.split(/#r|\n/).map(line=>{
+   const value=line.trim();
+   if(/^精[炼练]等级/.test(value))refined=true;
+   if(/^(?:特技|特效|套装效果|【套装效果】|奇袭)/.test(value))effect=true;
+   if(/^制造者|^【装备/.test(value))return '#W'+line;
+   if(/^熔炼效果/.test(value)){effect=false;refined=false;}
+   if(/^符石|^门派条件|^部位条件/.test(value))return '#cee82ee'+line;
+   if(category==='灵饰'&&/\[\+[\d.]+\]/.test(value))effect=false;
+   if(/^开运孔数/.test(value))return '#G'+line;
+   if(effect)return '#c4dbaf4'+line;
+   if((category==='灵饰'&&refined&&/^[^：:]+\s[+-]\d/.test(value))||/^(?:体质|力量|魔力|耐力|敏捷|格挡值|开运孔数)/.test(value)){
+    return '#G'+line.replace(/(\[[+-][\d.]+\])/g,'#cee82ee$1#G');
+   }
+   return '#Y'+line;
+  }).join('\n');
+ }
  function renderDetail(detail){
   if(detail.category==='角色'&&typeof RoleDetails==='object')return RoleDetails.render(detail);
   if(detail.category==='召唤兽装备'&&typeof PetEquipment==='object')return PetEquipment.renderCard(detail);
   if(detail.category==='召唤兽'&&typeof PetDetails==='object')return PetDetails.render(detail,{...(typeof autoSearchConfig==='object'&&autoSearchConfig?autoSearchConfig:{}),...(detail.petSkillConfig?{pet_skill_desc:detail.petSkillConfig}:{})});
   const description=detail.styledDescription||detail.sections.flatMap(s=>s.lines||[]).join('\n');
-  return `<div class="eq-game-card"><h4>${escape(detail.name)}</h4>${detail.lore?`<div class="eq-game-lore">${descriptionMarkup(detail.lore,'white')}</div>`:''}<div class="eq-game-attributes">${descriptionMarkup(description)}</div></div>`;
+  return `<div class="eq-game-card"><h4>${escape(detail.name)}</h4>${detail.lore?`<div class="eq-game-lore">${descriptionMarkup(detail.lore,'white')}</div>`:''}<div class="eq-game-attributes">${descriptionMarkup(stylePlainDescription(description,detail.category))}</div></div>`;
  }
  const api={clearTask:id=>{for(const key of expanded){try{if(JSON.parse(key)[0]===id)expanded.delete(key);}catch{}}},isOpen:key=>expanded.has(key),createCache,extraLines,renderDetail,descriptionMarkup};
  if(typeof document==='undefined')return api;

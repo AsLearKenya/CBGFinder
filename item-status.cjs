@@ -30,7 +30,14 @@ function createStatusHandler({roles,gate,fetch,officialFetch=(roleId,url,options
  const result=await request(url,'text/html');
  if(result.status===404)return {status:'unknown',label:'官网商品页已不可用，无法确认原因'};
  if(result.status!==200)throw Error('官网商品状态查询失败：HTTP '+result.status);
- const status=parseStatus(result.body);if(status.status!=='listed'||!input.task)return status;
+ const status=parseStatus(result.body);
+ if(status.status==='sold'&&['装备','灵饰','上古玉魄','召唤兽装备'].includes(input.task?.category)){
+  try{
+   const {name,category,lore,styledDescription}=require('./item-detail.js').parseDetail(result.body);
+   if(styledDescription&&category===input.task.category)status.detail={name,category,lore,styledDescription};
+  }catch{/* A sold page can retain its status after the description is removed. */}
+ }
+ if(status.status!=='listed'||!input.task)return status;
  const task=input.task;if(task.roleId!==input.roleId||typeof task.id!=='string')throw Error('复核任务与角色不一致');
  const plans=SearchParams.buildPlans(task),server=String(input.serverId);
  const applicable=plans.filter(plan=>!plan.server.id||plan.server.id===server);

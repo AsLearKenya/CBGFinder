@@ -2,14 +2,14 @@
 const materialPriceState={loading:false,record:null,error:''};
 const materialStages=new Map();
 function materialDay(){return new Date(Date.now()+8*3600000).toISOString().slice(0,10);}
-function loadMaterialStage(serverId,family){
+function loadMaterialStage(serverId,family,roleIds){
  const day=materialDay(),current=materialPriceState.record;
  const entry=current?.day===day&&current.servers.find(s=>String(s.serverId)===serverId);
  if(entry?.complete||entry?.readyFamilies?.includes(family))return;
  const key=[day,serverId,family].join(':');
  if(materialStages.has(key))return materialStages.get(key);
  const work=(async()=>{
-  const response=await fetch('/api/material-prices',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({serverId,family})});
+  const response=await fetch('/api/material-prices',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({serverId,family,roleIds})});
   const result=await response.json();
   if(!response.ok)throw Error(result.message||'材料报价加载失败');
   if(!Array.isArray(result.servers)||!Array.isArray(result.materials))throw Error('材料报价返回格式无效');
@@ -29,9 +29,24 @@ function loadMaterialStage(serverId,family){
  if(page==='materials')render();else updateActivityStatus();
  return work;
 }
-async function loadMaterialPrices(task,signal){
- const servers=loggedMaterialServers();
- const ids=task?[String(availableRoles.find(role=>role.id===task.roleId&&!role.collectionOnly)?.server?.id||'')]:servers.map(s=>s.id);
+async function loadMaterialPrices(task,signal,{boundRolesOnly=false}={}){
+ const boundIds=new Set(state.tasks.map(t=>t.roleId));
+ const eligibleRoles=boundRolesOnly?availableRoles.filter(role=>boundIds.has(role.id)):availableRoles;
+ const servers=loggedMaterialServers(eligibleRoles);
+ const buyer=task&&eligibleRoles.find(role=>role.id===task.roleId&&!role.collectionOnly);
+ const ids=task?(buyer?.server?.id?[String(buyer.server.id)]:[]):servers.map(s=>s.id);
+ if(!ids.length)return materialPriceState.record;
+ // The server also selects an account when several roles share a quote book.
+ // Keep automatic requests within the task-bound accounts on that server.
+ const allowedByServer=new Map();
+ if(boundRolesOnly||task&&boundIds.has(task.roleId)){
+  for(const role of eligibleRoles){
+   if(role.collectionOnly||!role.server?.id||!boundIds.has(role.id))continue;
+   const id=String(role.server.id);
+   if(!allowedByServer.has(id))allowedByServer.set(id,[]);
+   allowedByServer.get(id).push(role.id);
+  }
+ }
  const required=task&&EquipmentValuation.VALUATION_MATERIALS[task.category];
  const current=materialPriceState.record;
  const local=current?.day===materialDay()&&current.servers.find(s=>String(s.serverId)===ids[0]);
@@ -44,7 +59,7 @@ async function loadMaterialPrices(task,signal){
   for(const id of ids){
    signal?.throwIfAborted();
    if(!id||failures.has(id))continue;
-   try{await EquipmentValuation.waitForMaterial(loadMaterialStage(id,family),signal);}
+   try{await EquipmentValuation.waitForMaterial(loadMaterialStage(id,family,allowedByServer.get(id)),signal);}
    catch(error){
     if(task)throw error;
     failures.set(id,error.message);
@@ -60,7 +75,7 @@ async function loadMaterialPrices(task,signal){
  return materialPriceState.record;
 }
 let selectedMaterialServer='',materialGradeBand='5-10',materialFamily='gem',materialPriceSaving=false;
-function loggedMaterialServers(){return [...new Map(availableRoles.filter(role=>!role.collectionOnly&&role.server?.id).map(role=>[String(role.server.id),{id:String(role.server.id),name:role.server.name||String(role.server.id)}])).values()];}
+function loggedMaterialServers(roles=availableRoles){return [...new Map(roles.filter(role=>!role.collectionOnly&&role.server?.id).map(role=>[String(role.server.id),{id:String(role.server.id),name:role.server.name||String(role.server.id)}])).values()];}
 function materialSourceLabel(price){return !price?'暂无报价':price.source==='group'?'同组补价 · '+(price.basisMaterialName||''):price.source==='custom'?'用户定价 · 已固定':price.source==='market'?'今日时价':price.missingMarketFallback?'计算所得 · 当日缺价换算':price.floorAdjusted?'计算所得 · 门槛修正':'计算所得';}
 function materialPricesView(){
  const record=materialPriceState.record,servers=loggedMaterialServers(),selected=servers.find(server=>server.id===selectedMaterialServer)||servers[0];
@@ -138,7 +153,7 @@ function equipmentValuationRow(taskId,itemId,currentItem,{skipReview=false}={}){
   // the fifth-day boundary. Always apply the current target cap at display time.
   const asking=EquipmentValuation.targetAskingCents(target),upper=row.superiorListing;
   const listingUpperCents=row.listingUpperCents!=null&&asking!=null&&upper&&
-   upper.upperCents<asking&&Math.round(upper.sample.price*100)+upper.feeDifferenceCents<asking&&
+   upper.upperCents<asking&&Math.round(upper.sample.price*100)<asking&&
    EquipmentValuation.listingDiscount(upper.sample.valuationMeta).remainingDays!==0?row.listingUpperCents:null;
   const ordinary=row.supportedPriceCents!=null?Math.round(row.supportedPriceCents*.95):row.sampleEstimateCents??row.estimateCents;
   const pricing=EquipmentValuation.suggestedPrice(target,ordinary==null?null:Math.min(ordinary,listingUpperCents??Infinity));
@@ -158,10 +173,10 @@ function valuationReviewSummary(row){
  const bounds=r.lowerCents!=null&&r.upperCents!=null?valuationAmount(r.lowerCents)+'～'+valuationAmount(r.upperCents):r.lowerCents!=null?'不低于 '+valuationAmount(r.lowerCents):'不高于 '+valuationAmount(r.upperCents);
  return '同任务复核：'+bounds+(r.status==='bounded'?'':r.status==='wide'?' · 区间过宽，仅供对比':' · 仅有单侧依据');
 }
-function valuationReviewEvidenceHtml(row,task){
+function valuationReviewEvidenceHtml(row,task,detailCard){
  const r=row.secondaryReview;if(!r)return '';
  const refs=[...new Map([r.lower,r.upper].filter(Boolean).map(ref=>[ref.id,ref])).values()];
- return `<section class="valuation-task-review"><h3>同任务二次复核</h3><p class="valuation-mean-formula">${esc(valuationReviewSummary(row))}</p><p class="setting-help">仅使用本任务的精确／参考估价，按属性逐项判断强弱。先扣除材料、开孔并还原失败折价，再换算为本件配置；不追加95折。双侧范围在20%内才给复核参考价，单侧或冲突只展示对比，不按属性差值直接加钱。</p>${r.status==='bounded'?`<p>复核参考价 ${valuationAmount(r.estimateCents)}${row.originalEstimateCents!=null?' · 原粗略估价 '+valuationAmount(row.originalEstimateCents):''}</p>`:''}<div class="valuation-evidence-grid">${refs.map(ref=>`<article class="valuation-evidence-sample"><header><strong>${esc(ref.name)}</strong><span>${esc(ref.server||'')}</span><button type="button" data-valuation-task-id="${esc(task.id)}" data-valuation-evidence="${esc(ref.id)}">查看估价</button></header><p>${ref.sourcePrecise?'精确估价':'参考估价'} ${valuationAmount(ref.sourceEstimateCents)} · 换算到本件 ${valuationAmount(ref.priceCents)}</p><p>${r.lower?.id===ref.id?'本件属性不低于此商品 · 价格下界':''}${r.lower?.id===ref.id&&r.upper?.id===ref.id?'；':''}${r.upper?.id===ref.id?'本件属性不高于此商品 · 价格上界':''}</p><table class="valuation-comparison-table"><thead><tr><th>属性</th><th>本件商品</th><th>对比商品</th></tr></thead><tbody>${ref.comparison.map(c=>`<tr><th>${esc(c.label)}</th><td>${esc(c.target)}</td><td>${esc(c.anchor)}</td></tr>`).join('')}</tbody></table></article>`).join('')}</div></section>`;
+ return `<section class="valuation-task-review"><h3>同任务二次复核</h3><p class="valuation-mean-formula">${esc(valuationReviewSummary(row))}</p>${r.status==='bounded'?`<p>复核参考价 ${valuationAmount(r.estimateCents)}${row.originalEstimateCents!=null?' · 原粗略估价 '+valuationAmount(row.originalEstimateCents):''}</p>`:''}<div class="valuation-evidence-grid">${refs.map(ref=>`<article class="valuation-evidence-sample"><header><strong>${esc(ref.name)}</strong><span>${esc(ref.server||'')}</span><button type="button" data-valuation-task-id="${esc(task.id)}" data-valuation-evidence="${esc(ref.id)}">查看估价</button></header><p>${ref.sourcePrecise?'精确估价':'参考估价'} ${valuationAmount(ref.sourceEstimateCents)} · 换算到本件 ${valuationAmount(ref.priceCents)}</p><p>${r.lower?.id===ref.id?'价格下界':''}${r.lower?.id===ref.id&&r.upper?.id===ref.id?'；':''}${r.upper?.id===ref.id?'价格上界':''}</p>${detailCard?detailCard(equipmentValuationRow(task.id,ref.id,undefined,{skipReview:true})?.row.target):''}<table class="valuation-comparison-table"><thead><tr><th>属性</th><th>本件商品</th><th>对比商品</th></tr></thead><tbody>${ref.comparison.map(c=>`<tr><th>${esc(c.label)}</th><td>${esc(c.target)}</td><td>${esc(c.anchor)}</td></tr>`).join('')}</tbody></table></article>`).join('')}</div></section>`;
 }
 function valuationSampleRequirement(row){return row?.requiredSampleCount||EquipmentValuation.sampleRequirement(row?.target);}
 function equipmentPremiumQuote(row){
@@ -198,23 +213,63 @@ function valuationSampleMeta(ref,at=Date.now()){
  const age=hours===null?'挂牌时间 未提供':hours===0?'已挂牌 不足1小时':'已挂牌 '+(hours>=24?Math.floor(hours/24)+'天':'')+(hours%24?hours%24+'小时':'');
  return `<span>收藏 ${esc(count)}</span><span>${esc(age)}</span>`;
 }
-function valuationSampleCard(ref,index,task,anchorSupportCount=0){
- const p=ref.converted,a=ref.sample.adjustments||{},number=valuationFormulaNumber;
- return `<article class="valuation-evidence-sample"><header><strong>样本 ${index+1}</strong><span>${esc(valuationServerName(ref.sample.serverId,[ref.sample,...(task.servers||[])]))}</span>${ProductActions.render({...ref.sample,taskId:task.id})}</header>${ref.evidenceRole?`<div class="valuation-downgrade-note">${valuationEvidenceRole({...ref,priceSupportCount:ref.priceSupportCount??anchorSupportCount})}</div>`:''}${ref.equivalentSuit?`<div class="valuation-downgrade-note">同组属性套 · ${esc(EquipmentValuation.importantSuits(ref.sample).map(suit=>suit.name).join('、'))}</div>`:''}${ref.ignoredSampleLabels?.length?`<div class="valuation-downgrade-note">样本无效属性不计价：${esc(ref.ignoredSampleLabels.join('、'))}</div>`:''}${ref.ignoredLabels?.length?`<div class="valuation-downgrade-note">未计价词条：${esc(ref.ignoredLabels.join('、'))}</div>`:''}${ref.ignoredEffects?.length?`<div class="valuation-downgrade-note">忽略${esc(ref.ignoredEffects.map(id=>EquipmentValuation.IMPORTANT_EFFECTS[id]).join('、'))}</div>`:''}<div class="valuation-sample-prices"><span>挂牌 ${valuationAmount(Math.round(ref.sample.price*100))}</span><strong>换算 ${valuationAmount(p.totalCents)}</strong></div><div class="valuation-evidence-meta valuation-sample-meta" data-valuation-sample-meta>${valuationSampleMeta(ref)}</div><div class="valuation-detail-card" data-valuation-sample-index="${index}" data-detail-eid="${esc(ref.sample.detailEid)}"><div class="valuation-detail-skeleton" role="status">正在加载详情…</div></div>${ref.comparison.length?`<table class="valuation-comparison-table" aria-label="本件商品与参考样本属性对照"><thead><tr><th scope="col">属性</th><th scope="col">本件商品</th><th scope="col">参考样本</th></tr></thead><tbody>${ref.comparison.map(r=>`<tr><th scope="row">${esc(r.label)}${r.preferred?'<small>重点</small>':''}</th><td>${esc(r.target)}</td><td>${esc(r.sample)}</td></tr>`).join('')}</tbody></table>`:''}<div class="valuation-sample-formula"><span class="valuation-formula-label">白板</span><span>(${number(Math.round(ref.sample.price*100))} × ${Number(((a.timeFactor||1)*100).toFixed(2))}% − ${number(a.gemCents||0)}${task.category==='上古玉魄'?'':['灵饰','召唤兽装备'].includes(task.category)?' − '+number(a.clockCents||0):' − '+number(a.holeCents||0)})${task.category==='上古玉魄'?'':' ÷ '+Math.round((a.repairFactor||1)*100)+'%'} = ${number(p.baseCents)}</span><span class="valuation-formula-label">换算</span><span>${number(p.baseCents)}${task.category==='上古玉魄'?'':' × '+Math.round(p.repairFactor*100)+'%'}${['灵饰','上古玉魄','召唤兽装备'].includes(task.category)?'':' + '+number(p.holeCents)} + ${number(p.gem.valueCents)}${task.category==='召唤兽装备'?' + '+number(p.pointCents||0):task.category==='灵饰'?' + '+number(p.clockCents||0):''} = <b>${number(p.totalCents)}</b>${p.gem.capped?'<small>宝石已封顶</small>':''}</span></div></article>`;
+function valuationSnapshot(item,category){
+ if(!item.description)return '';
+ return EquipmentDisclosure.renderDetail({name:item.name,category,styledDescription:item.description,sections:[]});
 }
-async function loadValuationSampleCards(modal,task,references){
+function valuationDetailSlot(item,index,preview=''){
+ return `<div class="valuation-detail-card" data-valuation-sample-index="${index}" data-detail-eid="${esc(item.detailEid||'')}">${preview||'<div class="valuation-detail-skeleton" role="status">正在加载详情…</div>'}</div>`;
+}
+function valuationConversionFormula(ref,category){
+ const sample=ref.sample,a=sample.adjustments||{},p=ref.converted,number=valuationFormulaNumber;
+ const gem=({'灵饰':'星辉石','上古玉魄':'五色灵尘','召唤兽装备':'精魄灵石'})[category]||'宝石';
+ const extra=category==='召唤兽装备'?'点化石':'钟灵石';
+ const amounts=(entries,sign)=>entries.filter(([,cents])=>cents>0).map(([label,cents])=>` ${sign} ${label} ${number(cents)}`).join('');
+ const percent=factor=>Number((factor*100).toFixed(2))+'%';
+ let base=number(ref.priceCents??Math.round(sample.price*100));
+ if(a.timeFactor!=null&&a.timeFactor!==1)base+=' × '+percent(a.timeFactor);
+ base+=amounts([[gem,a.gemCents],['开孔',a.holeCents],[extra,a.clockCents]],'−');
+ if(a.repairFactor!=null&&a.repairFactor!==1)base='('+base+') ÷ '+percent(a.repairFactor);
+ let total=number(p.baseCents);
+ if(p.repairFactor!=null&&p.repairFactor!==1)total+=' × '+percent(p.repairFactor);
+ total+=amounts([['开孔',p.holeCents],[gem,p.gem.valueCents],[extra,p.clockCents||p.pointCents]],'+');
+ const equation=(expression,result)=>expression===number(result)?number(result):expression+' = '+number(result);
+ return `<div class="valuation-sample-formula"><span class="valuation-formula-label">白板</span><span>${equation(base,p.baseCents)}${a.gemCapped?'<small>样本材料已封顶</small>':''}</span><span class="valuation-formula-label">换算</span><span>${equation(total,p.totalCents)}${p.gem.capped?'<small>本件材料已封顶</small>':''}</span></div>`;
+}
+function valuationSampleCard(ref,index,task,anchorSupportCount=0){
+ const p=ref.converted;
+ return `<article class="valuation-evidence-sample"><header><strong>样本 ${index+1}</strong><span>${esc(valuationServerName(ref.sample.serverId,[ref.sample,...(task.servers||[])]))}</span>${ProductActions.render({...ref.sample,taskId:task.id})}</header>${ref.evidenceRole?`<div class="valuation-downgrade-note">${valuationEvidenceRole({...ref,priceSupportCount:ref.priceSupportCount??anchorSupportCount})}</div>`:''}${ref.equivalentSuit?`<div class="valuation-downgrade-note">同组属性套 · ${esc(EquipmentValuation.importantSuits(ref.sample).map(suit=>suit.name).join('、'))}</div>`:''}${ref.ignoredEffects?.length?`<div class="valuation-downgrade-note">忽略${esc(ref.ignoredEffects.map(id=>EquipmentValuation.IMPORTANT_EFFECTS[id]).join('、'))}</div>`:''}<div class="valuation-sample-prices"><span>挂牌 ${valuationAmount(Math.round(ref.sample.price*100))}</span><strong>换算 ${valuationAmount(p.totalCents)}</strong></div><div class="valuation-evidence-meta valuation-sample-meta" data-valuation-sample-meta>${valuationSampleMeta(ref)}</div>${valuationDetailSlot(ref.sample,index)}${ref.comparison.length?`<table class="valuation-comparison-table" aria-label="本件商品与参考样本属性对照"><thead><tr><th scope="col">属性</th><th scope="col">本件商品</th><th scope="col">参考样本</th></tr></thead><tbody>${ref.comparison.map(r=>`<tr><th scope="row">${esc(r.label)}${r.preferred?'<small>重点</small>':''}</th><td>${esc(r.target)}</td><td>${esc(r.sample)}</td></tr>`).join('')}</tbody></table>`:''}${valuationConversionFormula(ref,task.category)}</article>`;
+}
+async function loadValuationSampleCards(modal,task,references,retryIndex){
  if(!modal||typeof EquipmentDisclosure==='undefined'||typeof EquipmentDisclosure.loadDetail!=='function')return;
  for(const [index,ref] of references.entries()){
+  if(retryIndex!==undefined&&index!==retryIndex)continue;
   if(!modal.isConnected)return;const node=modal.querySelector('[data-valuation-sample-index="'+index+'"]');if(!node)continue;
-  try{const detail=await EquipmentDisclosure.loadDetail({roleId:task.roleId,serverId:ref.sample.serverId,eid:ref.sample.detailEid});if(!modal.isConnected)return;node.innerHTML=EquipmentDisclosure.renderDetail(detail);const collect=detail.listing?.collect_num;if(/^\d+$/.test(String(collect??''))){ref.sample.collectCount=String(collect);const meta=node.closest?.('.valuation-evidence-sample')?.querySelector('[data-valuation-sample-meta]');if(meta)meta.innerHTML=valuationSampleMeta(ref);}}
-  catch(error){if(!modal.isConnected)return;node.innerHTML=`<div class="valuation-detail-error" role="alert">${esc(error.message)}<button type="button" data-valuation-detail-retry="${index}">重试详情</button></div>`;if(/验证|MIBAO_AUTH|OTP_AUTH|ACCOUNT_RESTRICTED|频繁|登录/.test(error.message)){for(const pending of modal.querySelectorAll('.valuation-detail-skeleton'))pending.textContent='完成验证后可重试详情';return;}}
+  if(!ref.sample.detailEid){node.innerHTML=valuationSnapshot(ref.sample,task.category)||'商品详情未保存';continue;}
+  try{
+   const detail=await EquipmentDisclosure.loadDetail({roleId:task.roleId,serverId:ref.sample.serverId,eid:ref.sample.detailEid});
+   if(!modal.isConnected||node.isConnected===false)return;
+   node.innerHTML=EquipmentDisclosure.renderDetail(detail);
+   const collect=detail.listing?.collect_num,meta=node.closest?.('.valuation-evidence-sample')?.querySelector('[data-valuation-sample-meta]');
+   if(meta&&/^\d+$/.test(String(collect??'')))meta.innerHTML=valuationSampleMeta({...ref,sample:{...ref.sample,collectCount:collect}});
+  }catch(error){
+   if(!modal.isConnected||node.isConnected===false)return;
+   node.innerHTML=valuationSnapshot(ref.sample,task.category)+`<div class="valuation-detail-error" role="alert">${esc(error.message)}<button type="button" data-valuation-detail-retry="${index}">重试详情</button></div>`;
+   if(/验证|MIBAO_AUTH|OTP_AUTH|ACCOUNT_RESTRICTED|频繁|登录/.test(error.message)){
+    for(const pending of modal.querySelectorAll('.valuation-detail-skeleton')){
+     const slot=pending.closest('[data-valuation-sample-index]');
+     pending.innerHTML=`<button type="button" data-valuation-detail-retry="${Number(slot.dataset.valuationSampleIndex)}">验证后重试详情</button>`;
+    }
+    return;
+   }
+  }
  }
 }
 function valuationFocusNote(row){
  if(row.target?.kind==='pet-equipment'){const risk=PetEquipmentValuation.risk(row.target);return `<div class="valuation-formula-legend">精魄灵石 ${valuationAmount(row.spiritCents||0)} · 点化石 ${valuationAmount(row.pointCents||0)}${risk?`<p class="${risk.tone==='danger'?'is-unestimated':'is-rough'}">${esc(risk.message)}</p>`:''}</div>`;}
- if(row.target?.kind==='yupo')return `<div class="valuation-formula-legend">按灵尘加成前属性比对 · 五色灵尘 ${valuationAmount(row.dustCents||0)} · 自带额外灵尘等级不计材料价</div>`;
+ if(row.target?.kind==='yupo')return `<div class="valuation-formula-legend">按灵尘加成前属性比对 · 五色灵尘 ${valuationAmount(row.dustCents||0)}</div>`;
  if(row.target?.kind==='lingshi')return `<div class="valuation-formula-legend">按精炼前属性比对${row.matchTier?' · 样本不足，补充法系组别':''}${row.starCents!=null?' · 星辉石 '+valuationAmount(row.starCents):''}${row.clockQuote?.source==='group'?' · 同组补价：'+esc(row.clockQuote.basisMaterialName):''}${row.clockStone?' · '+esc(row.clockStone.name)+' '+row.clockStone.grade+'级 '+(row.clockCents?valuationAmount(row.clockCents):'不计价'):''}</div>`;
- const original=row.attributeFocus,focus=row.physicalPowerTotal&&original?{...original,keys:original.keys.filter(k=>k!=='power')}:original;if(row.physicalPowerTotal)return `<div class="valuation-formula-legend">物理武器：总伤／初总伤 + 力量 ×0.67 比对，力量不重复计入附加点数。<br>其他附加属性仍按单项 ±2／±3 比对，不因总点数增加而忽略单项偏差。${focus?.keys.length?'<br>侧重 '+focus.keys.map(k=>({dex:'敏捷',magic:'魔力',physique:'体质',endurance:'耐力'})[k]||k).join('、')+'：单项及总和最多低于本件 1 点':''}</div>`;if(!focus||focus.category==='none'||!EquipmentValuation.actualAdditionKeys(row.target).length)return '';
+ const original=row.attributeFocus,focus=row.physicalPowerTotal&&original?{...original,keys:original.keys.filter(k=>k!=='power')}:original;if(row.physicalPowerTotal)return `<div class="valuation-formula-legend">总伤计入力量 × 0.67${focus?.keys.length?'<br>侧重 '+focus.keys.map(k=>({dex:'敏捷',magic:'魔力',physique:'体质',endurance:'耐力'})[k]||k).join('、')+'：单项及总和最多低于本件 1 点':''}</div>`;if(!focus||focus.category==='none'||!EquipmentValuation.actualAdditionKeys(row.target).length)return '';
  const names={power:'力量',magic:'魔力',dex:'敏捷',physique:'体质',endurance:'耐力'};
  return `<div class="valuation-formula-legend">${focus.keys.length?'侧重 '+focus.keys.map(key=>names[key]).join('、')+'：样本单项及总和最多低于本件 1 点':'附加属性平级比较'}<br>${esc(focus.reason)}</div>`;
 }
@@ -230,19 +285,26 @@ function valuationListingFormula(row){
  if(row.secondaryReview)return '';
  if(row.estimateCents==null)return '';
  if(row.belowComparableAsk)return '<p class="valuation-warning">低于同类在售价格</p>';
- if(row.priceCapCents==null)return '';
+ if(row.priceCapCents==null||row.sampleEstimateCents==null||row.priceCapCents>=row.sampleEstimateCents)return '';
  const percent=Number((row.targetListing.timeFactor*100).toFixed(2));
  return `<div class="valuation-mean-formula" aria-label="时长限价公式">建议价 = min(样本估价 ${valuationAmount(row.sampleEstimateCents)}, 本件挂牌 ${valuationAmount(Math.round(row.target.price*100))} × ${percent}%) = <strong>${valuationAmount(Math.min(row.priceCapCents,row.sampleEstimateCents))}</strong></div>`;
 }
 function openEquipmentValuationEvidence(taskId,itemId){
- const found=equipmentValuationRow(taskId,itemId);if(!found)return;const {task,result,row}=found,references=[...(row.references||[]),...(row.superiorListing?[row.superiorListing]:[])],number=valuationFormulaNumber;
+ const found=equipmentValuationRow(taskId,itemId);if(!found)return;const {task,result,row}=found,references=[...(row.references||[]),...(row.superiorListing?[row.superiorListing]:[])];
+ const detailRefs=[...references];
+ function detailCard(item,{sold=false,detail}={}){
+  if(!item)return '';
+  if(detail?.styledDescription)return `<div class="valuation-detail-card">${EquipmentDisclosure.renderDetail({...detail,sections:[]})}</div>`;
+  if(item.description&&(sold||!item.detailEid))return `<div class="valuation-detail-card">${valuationSnapshot(item,task.category)}</div>`;
+  return valuationDetailSlot(item,detailRefs.push({sample:item})-1,valuationSnapshot(item,task.category));
+ }
  const traits=row.traits||{effects:[],skills:[]},names=[...traits.effects.map(id=>EquipmentValuation.IMPORTANT_EFFECTS[id]),...traits.skills.map(id=>EquipmentValuation.IMPORTANT_SKILLS[id]),...EquipmentValuation.importantSuits(row.target).map(suit=>'套装·'+suit.name)];
- openModal(`<div class="modal-head"><h2 id="dialog-title">${esc(row.target.name)} · 估价依据</h2><button class="icon-button" data-action="close" aria-label="关闭">${icon('close')}</button></div><div class="valuation-evidence-total"><div><span>${row.precise?'精确估价':row.secondaryReview?.comparisonOnly?'同任务对比':row.secondaryReview?.status==='bounded'?'复核参考价':row.degraded?'降级估价':row.rough?'粗略估价':'参考估价'}</span><strong>${row.insufficientSamples?'样本不足':row.secondaryReview?.comparisonOnly?'仅有对比依据':row.estimateCents==null?'暂无估价':valuationAmount(row.estimateCents)}</strong></div><span>${row.count||0} 件样本${row.count<valuationSampleRequirement(row)?' · 不足 '+valuationSampleRequirement(row)+' 件':''}</span></div>${valuationReviewEvidenceHtml(row,task)}${typeof soldValuationEvidenceHtml==='function'?soldValuationEvidenceHtml(row,task):''}${row.samplingMode==='ranked'?'<p class="valuation-evidence-meta">指定服务器采样 · 按热度顺序，最多第三梯队</p>':''}${valuationFocusNote(row)}${row.missingCrossFeeCount?`<p class="valuation-warning">样本不足，补入 ${row.missingCrossFeeCount} 件缺少跨服费的匹配商品，区服年限未确认。</p>`:''}${EquipmentValuation.isMixedGems(row.target)?`<p class="valuation-warning">${esc(EquipmentValuation.mixedGemWarning(row.target))}</p>`:''}${valuationSupportedFormula(row)}${row.listingUpperCents!=null?`<p>更优在售样本 · 按本件配置及跨服费差额换算，上限 ${valuationAmount(row.listingUpperCents)}</p>`:''}${valuationListingFormula(row)}${row.degraded?`<div class="valuation-downgrade-note">无精确样本 · 忽略${esc((row.ignoredEffects||[]).map(id=>EquipmentValuation.IMPORTANT_EFFECTS[id]).join('、'))}</div>`:''}<div class="valuation-evidence-meta"><span>${names.length?esc(names.join(' · ')):''}</span><span>${dateTime(result.sampledAt||result.at)}${result.cached?' · 缓存':''}</span></div>${row.error?`<p class="valuation-warning">${esc(row.error)}</p>`:''}${(result.warnings||[]).map(w=>`<p class="valuation-warning">${esc(w)}</p>`).join('')}${row.refreshEligible&&equipmentCanRefresh(result)?`<button type="button" class="button secondary" data-valuation-refresh="${esc(result.group.kindId+':'+result.group.level)}" data-valuation-task-id="${esc(task.id)}" ${busy.has(task.id)?'disabled':''}>更新全服样本</button>`:''}${Object.entries(row.targetQuotes||{}).length?`<div class="valuation-gem-quotes">${Object.entries(row.targetQuotes).map(([id,q])=>`<span>${esc(EquipmentValuation.GEM_TYPES[id]?.name||id)} ${q.grade}级 · ${valuationAmount(q.priceCents)}/颗 · ${q.source==='custom'?'用户定价':q.source==='computed'?'计算所得':'今日时价'} · ${esc(valuationServerName(q.serverId,[q.source,row.target,...(task.servers||[])]))}</span>`).join('')}</div>`:''}<div class="valuation-formula-legend">${task.category==='召唤兽装备'?'白板 = (挂牌 × 样本时间比例 − 精魄灵石 − 点化石) ÷ 失败折扣<br>换算 = 白板 × 本件失败折扣 + 本件精魄灵石 + 本件点化石<br>不计开孔；失败按等级向下取整十位。<br>':task.category==='上古玉魄'?'白板 = 挂牌 × 样本时间比例 − 样本五色灵尘<br>换算 = 白板 + 本件五色灵尘<br>不计修理失败和开孔。<br>':task.category==='灵饰'?'白板 = (挂牌 × 样本时间比例 − 星辉石 − 钟灵石) ÷ 失败折扣<br>换算 = 白板 × 本件失败折扣 + 本件星辉石 + 本件钟灵石<br>钟灵石仅计当前等级一颗，不累加低等级。<br>':'白板 = (挂牌 × 样本时间比例 − 宝石 − 开孔) ÷ 失败折扣<br>换算 = 白板 × 本件失败折扣 + 本件开孔 + 本件宝石<br>'}前 5 天不折价；第 6 天起按二次曲线加速折价，临近下架降至 80%；时间缺失不应用本件价格上限</div><div class="valuation-evidence-grid">${references.map((ref,index)=>valuationSampleCard(ref,index,task,row.supportCount)).join('')}</div>`,'valuation-evidence-modal');
- const modal=document.querySelector('.valuation-evidence-modal');if(modal){modal.valuationEvidence={task,references};void loadValuationSampleCards(modal,task,references);}
+ openModal(`<div class="modal-head"><h2 id="dialog-title">${esc(row.target.name)} · 估价依据</h2><button class="icon-button" data-action="close" aria-label="关闭">${icon('close')}</button></div><div class="valuation-evidence-total"><div><span>${row.precise?'精确估价':row.secondaryReview?.comparisonOnly?'同任务对比':row.secondaryReview?.status==='bounded'?'复核参考价':row.degraded?'降级估价':row.rough?'粗略估价':'参考估价'}</span><strong>${row.insufficientSamples?'样本不足':row.secondaryReview?.comparisonOnly?'仅有对比依据':row.estimateCents==null?'暂无估价':valuationAmount(row.estimateCents)}</strong></div><span>${row.count||0} 件样本${row.count<valuationSampleRequirement(row)?' · 不足 '+valuationSampleRequirement(row)+' 件':''}</span></div>${valuationReviewEvidenceHtml(row,task,detailCard)}${typeof soldValuationEvidenceHtml==='function'?soldValuationEvidenceHtml(row,task,detailCard):''}${row.samplingMode==='ranked'?'<p class="valuation-evidence-meta">指定服务器采样</p>':''}${valuationFocusNote(row)}${row.missingCrossFeeCount?`<p class="valuation-warning">样本不足，补入 ${row.missingCrossFeeCount} 件缺少跨服费的匹配商品，区服年限未确认。</p>`:''}${EquipmentValuation.isMixedGems(row.target)?`<p class="valuation-warning">${esc(EquipmentValuation.mixedGemWarning(row.target))}</p>`:''}${valuationSupportedFormula(row)}${row.listingUpperCents!=null?`<p>更优在售样本 · 按本件配置换算，上限 ${valuationAmount(row.listingUpperCents)}</p>`:''}${valuationListingFormula(row)}${row.degraded?`<div class="valuation-downgrade-note">无精确样本 · 忽略${esc((row.ignoredEffects||[]).map(id=>EquipmentValuation.IMPORTANT_EFFECTS[id]).join('、'))}</div>`:''}<div class="valuation-evidence-meta"><span>${names.length?esc(names.join(' · ')):''}</span><span>${dateTime(result.sampledAt||result.at)}${result.cached?' · 缓存':''}</span></div>${row.error?`<p class="valuation-warning">${esc(row.error)}</p>`:''}${(result.warnings||[]).map(w=>`<p class="valuation-warning">${esc(w)}</p>`).join('')}${row.refreshEligible&&equipmentCanRefresh(result)?`<button type="button" class="button secondary" data-valuation-refresh="${esc(result.group.kindId+':'+result.group.level)}" data-valuation-task-id="${esc(task.id)}" ${busy.has(task.id)?'disabled':''}>更新全服样本</button>`:''}${Object.entries(row.targetQuotes||{}).length?`<div class="valuation-gem-quotes">${Object.entries(row.targetQuotes).map(([id,q])=>`<span>${esc(EquipmentValuation.GEM_TYPES[id]?.name||id)} ${q.grade}级 · ${valuationAmount(q.priceCents)}/颗 · ${q.source==='custom'?'用户定价':q.source==='computed'?'计算所得':'今日时价'} · ${esc(valuationServerName(q.serverId,[q.source,row.target,...(task.servers||[])]))}</span>`).join('')}</div>`:''}<div class="valuation-evidence-grid">${references.map((ref,index)=>valuationSampleCard(ref,index,task,row.supportCount)).join('')}</div>`,'valuation-evidence-modal');
+ const modal=document.querySelector('.valuation-evidence-modal');if(modal){modal.valuationEvidence={task,references:detailRefs};void loadValuationSampleCards(modal,task,detailRefs);}
 }
 document.addEventListener('click',event=>{
  const button=event.target.closest('button');if(!button)return;
- if(button.dataset.valuationDetailRetry!==undefined){const modal=button.closest('.valuation-evidence-modal'),data=modal?.valuationEvidence;if(data)void loadValuationSampleCards(modal,data.task,data.references);return;}
+ if(button.dataset.valuationDetailRetry!==undefined){const modal=button.closest('.valuation-evidence-modal'),data=modal?.valuationEvidence;if(data)void loadValuationSampleCards(modal,data.task,data.references,Number(button.dataset.valuationDetailRetry));return;}
  if(button.dataset.valuationEvidence!==undefined){event.preventDefault();event.stopPropagation();openEquipmentValuationEvidence(button.dataset.valuationTaskId,button.dataset.valuationEvidence);}
  if(button.dataset.valuationResume){event.preventDefault();event.stopPropagation();void resumeEquipmentValuation(button.dataset.valuationResume);return;}
  if(button.dataset.valuationRefresh){event.preventDefault();event.stopPropagation();void refreshEquipmentValuation(button.dataset.valuationTaskId,button.dataset.valuationRefresh);}

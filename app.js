@@ -349,7 +349,7 @@ async function startSavedTasks(){
  await Promise.all(restore.map(async([name,load])=>{try{await load();}catch(error){startupActivity.error=name+'恢复失败：'+error.message;}finally{startupActivity.pending.delete(name);scheduleRender();}}));
  if(roleLoadState==='ready'){
   startupActivity.checking=true;render();try{await checkSavedVerificationStates();}catch(error){startupActivity.error='验证状态检查失败：'+error.message;}finally{startupActivity.checking=false;}
-  if(typeof loadMaterialPrices==='function')void loadMaterialPrices().then(()=>loadEquipmentEstimates()).catch(()=>{});
+  if(state.tasks.length&&typeof loadMaterialPrices==='function')void loadMaterialPrices(undefined,undefined,{boundRolesOnly:true}).then(()=>loadEquipmentEstimates()).catch(()=>{});
   for(const task of state.tasks)if(task.enabled&&SearchParams.supportsCategory(task.category))task.nextRunAt=Date.now();
  }else startupActivity.error='角色读取失败：'+(roleLoadError||'自动任务未启动');
  schedulerStartupReady=true;render();

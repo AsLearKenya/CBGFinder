@@ -1,6 +1,6 @@
 (function(root,factory){const api=factory(typeof module==='object'&&module.exports?require('./equipment-attribute-focus.js'):root.EquipmentAttributeFocus,typeof module==='object'&&module.exports?require('./equipment-openings.js'):root.EquipmentOpenings,typeof module==='object'&&module.exports?require('./lingshi.js'):root.Lingshi,typeof module==='object'&&module.exports?require('./pet-equipment-valuation.js'):root.PetEquipmentValuation);if(typeof module==='object'&&module.exports)module.exports=api;else root.EquipmentValuation=api;})(typeof globalThis==='object'?globalThis:this,function(AttributeFocus,EquipmentOpenings,Lingshi,PetValuation){
  'use strict';
- const COMPARISON_VERSION=50;
+ const COMPARISON_VERSION=51;
  const STORAGE_KEY='cbg:equipment-valuation:v1';
  const GEM_TYPES=Object.freeze({'1':{name:'红玛瑙',type:'4011'},'2':{name:'太阳石',type:'4002'},'3':{name:'舍利子',type:'4012'},'4':{name:'光芒石',type:'4004'},'5':{name:'月亮石',type:'4003'},'6':{name:'黑宝石',type:'4010'},'7':{name:'神秘石',type:null},'12':{name:'翡翠石',type:'4249'},'4006':{name:'红宝石',type:null},'4007':{name:'黄宝石',type:null},'4008':{name:'蓝宝石',type:null},'4009':{name:'绿宝石',type:null}});
  const MATERIALS=Object.freeze([...Object.entries(GEM_TYPES).filter(([,gem])=>gem.type!==null).map(([gemId,gem])=>({id:gemId,...gem,family:'gem'})),{id:'starlight',name:'星辉石',type:'4244',family:'starlight'},{id:'dust',name:'五色灵尘',type:'61719',family:'dust'},...Lingshi.CLOCK_TYPES,...PetValuation.MATERIALS]);
@@ -425,16 +425,6 @@
   return rows.every(row=>Number.isFinite(row.target)&&Number.isFinite(row.sample)&&row.sample>=row.target)
    &&rows.some(row=>row.sample>row.target);
  }
- function feeDifference(target,sample){
-  const fee=item=>{
-   if(sample.buyerServerId!=null&&String(item.serverId)===String(sample.buyerServerId))return 0;
-   const cents=item.valuationMeta?.crossFeeCents;
-   return cents>0?cents:null;
-  };
-  const a=fee(target),b=fee(sample);
-  if(Number.isSafeInteger(a)&&Number.isSafeInteger(b))return b-a;
-  return target.serverId!=null&&String(target.serverId)===String(sample.serverId)?0:null;
- }
  function marketPrices(input,target,config,convert,options={}){
   const now=options.now??Date.now(),ordinary=[],better=[];
   for(const row of input){
@@ -450,14 +440,14 @@
    const item=row.sample,age=listingDiscount(item.valuationMeta,now);
    if(age.remainingDays===0)continue;
    const superior=!row.downgraded&&superiorAttributes(row.comparison);
-   const fee=feeDifference(target,item),adjustments=item.adjustments;
-   if(fee===null||!Number.isFinite(item.price)||!adjustments)continue;
+   const adjustments=item.adjustments;
+   if(!Number.isFinite(item.price)||!adjustments)continue;
    let base;
    try{base=sampleBase({...item,valuationMeta:{...item.valuationMeta,expiresAt:null}},adjustments.uncappedGemCents,config,now,adjustments.clockCents);}catch{continue;}
-   const normalized=convert(base),price=normalized.totalCents+fee;
+   const normalized=convert(base),price=normalized.totalCents;
    if(price<=0)continue;
    observations.push(price);
-   if(superior)offers.push({...row,sample:{...base,valuationMeta:item.valuationMeta},converted:normalized,listingDays:age.listingDays,upperCents:price,feeDifferenceCents:fee,cheaper:asking!==null&&Math.round(item.price*100)+fee<asking&&price<asking});
+   if(superior)offers.push({...row,sample:{...base,valuationMeta:item.valuationMeta},converted:normalized,listingDays:age.listingDays,upperCents:price,cheaper:asking!==null&&Math.round(item.price*100)<asking&&price<asking});
   }
   offers.sort((a,b)=>a.upperCents-b.upperCents);
   const needed=asking>=500000||observations.length<5?1:2;

@@ -22,7 +22,8 @@ function validateTarget(value,method){const u=new URL(value);if(u.origin!=='http
 function responseKey(value){const u=new URL(value);u.searchParams.delete('callback');u.searchParams.delete('_');u.searchParams.sort();return u.href;}
 function pageStateScript(){return `(()=>{
  const text=document.body?.innerText||'';
- return {ready:typeof Request!=='undefined'&&typeof Request.JSONP==='function',security:text.match(/MIBAO_AUTH|OTP_AUTH|CAPTCHA_AUTH/)?.[0]||'',login:/请先登录|登录状态已失效|登录已过期/.test(text),captcha:/请输入验证码|人机验证/.test(text),busy:/系统繁忙|系统忙|稍候再试/.test(text),errorCode:text.match(/\\be(?:b)?[-_][a-z0-9_-]*\\d+\\b/i)?.[0]||''};
+ const restriction=text.match(/(?:账号|帐号|账户)(?:数据)?异常[，,：: 　]*(?:已)?(?:被)?(?:保护性)?冻结(?:至[ 　]*[0-9年月日./-]+)?|(?:账号|帐号|账户)(?:已被?|被|保护性|(?=冻结至))(?:保护性)?冻结(?:至[ 　]*[0-9年月日./-]+)?/)?.[0]||'';
+ return {restriction,ready:typeof Request!=='undefined'&&typeof Request.JSONP==='function',security:text.match(/MIBAO_AUTH|OTP_AUTH|CAPTCHA_AUTH/)?.[0]||'',login:/请先登录|登录状态已失效|登录已过期/.test(text),captcha:/请输入验证码|人机验证/.test(text),busy:/系统繁忙|系统忙|稍候再试/.test(text),errorCode:text.match(/\\be(?:b)?[-_][a-z0-9_-]*\\d+\\b/i)?.[0]||''};
 })()`;}
 function wait(ms,signal){return new Promise((resolve,reject)=>{signal?.throwIfAborted();let timer;const abort=()=>{clearTimeout(timer);reject(signal.reason||Error('请求已取消'));};timer=setTimeout(()=>{signal?.removeEventListener('abort',abort);resolve();},ms);signal?.addEventListener('abort',abort,{once:true});});}
 // Execute only a fixed transport adapter in a sandboxed official page. Credentials stay in Chromium.
@@ -92,9 +93,14 @@ function createOfficialClient({BrowserWindow,session,roles,delay=wait,now=Date.n
   }
   return worker;
  }
+ async function inspectPage(contents){
+  const state=await contents.executeJavaScript(pageStateScript());
+  if(state.restriction)throw Object.assign(Error(state.restriction),{officialResponse:{status:0,status_code:'ACCOUNT_RESTRICTED',msg:state.restriction}});
+  return state;
+ }
  async function prepare(worker,page,signal,{jsonp=false}={}){
   signal?.throwIfAborted();
-  if(worker.page===page&&worker.window.webContents.getURL()===page){if(!jsonp||(await worker.window.webContents.executeJavaScript(pageStateScript())).ready)return;worker.page=null;}
+  if(worker.page===page&&worker.window.webContents.getURL()===page){const state=await inspectPage(worker.window.webContents);if(!jsonp||state.ready)return;worker.page=null;}
   let state;
   for(let attempt=0;attempt<2;attempt++){
    signal?.throwIfAborted();worker.page=null;
@@ -108,7 +114,7 @@ function createOfficialClient({BrowserWindow,session,roles,delay=wait,now=Date.n
     for(let poll=0;poll<9;poll++){
      signal?.throwIfAborted();
      const current=worker.window.webContents,actual=current.getURL();let state;
-     try{if(allowedUrl(actual))state=await current.executeJavaScript(pageStateScript());}catch{}
+     try{if(allowedUrl(actual))state=await inspectPage(current);}catch(inspectError){if(inspectError.officialResponse)throw inspectError;}
      const location=actual?new URL(actual):null,account=location?.pathname==='/cgi-bin/login.py'&&location.searchParams.get('act')==='show_mbauth';
      const code=state?.security||(account?'MIBAO_AUTH':state?.login?'LOGIN_TIMEOUT':state?.captcha?'CAPTCHA_AUTH':'');
      if(code)throw Object.assign(Error('官方页面需要处理登录或安全验证'),{officialResponse:{status:0,status_code:code,msg:code==='LOGIN_TIMEOUT'?'登录状态已失效':code==='CAPTCHA_AUTH'?'官网需要验证码':'官网需要账号安全验证'}});
@@ -120,9 +126,9 @@ function createOfficialClient({BrowserWindow,session,roles,delay=wait,now=Date.n
    }
    signal?.throwIfAborted();
    const actual=worker.window.webContents.getURL();if(new URL(actual).origin!=='https://xyq.cbg.163.com')throw Object.assign(Error('官方页面已跳转，请在当前会话中处理登录状态'),{officialResponse:{status:0,status_code:'MIBAO_AUTH',msg:'官方页面已跳转，请在当前会话中完成登录或安全验证'}});
-   if(!jsonp){worker.page=actual===page?page:null;return;}
+   if(!jsonp){await inspectPage(worker.window.webContents);worker.page=actual===page?page:null;return;}
    for(let poll=0;poll<9;poll++){
-    signal?.throwIfAborted();state=await worker.window.webContents.executeJavaScript(pageStateScript());
+    signal?.throwIfAborted();state=await inspectPage(worker.window.webContents);
     if(state.ready||state.security||state.login||state.captcha||state.busy||state.errorCode||poll===8)break;
     await delay(250,signal);
    }
@@ -141,7 +147,10 @@ function createOfficialClient({BrowserWindow,session,roles,delay=wait,now=Date.n
   const operation=async()=>{
    signal?.throwIfAborted();const current=await acquire(roleId,{signal}),search=new URL(url).pathname==='/cgi-bin/recommend.py';
    if(search&&current.cooldown?.until>now())throw Object.assign(Error(current.cooldown.message+'；已暂停该角色搜索，请 '+Math.ceil((current.cooldown.until-now())/1000)+' 秒后重试'),{code:'OFFICIAL_TEMPORARILY_UNAVAILABLE',retryAfterSeconds:Math.ceil((current.cooldown.until-now())/1000)});
-   try{await prepare(current,pageFor(url,options.headers?.Referer),signal,{jsonp:new URL(url).pathname==='/cgi-bin/recommend.py'&&(options.method||'GET')==='GET'});}catch(error){current.page=null;if(error.code==='OFFICIAL_PAGE_UNAVAILABLE'){current.cooldown={until:now()+30000,message:error.message};error.retryAfterSeconds=30;}if(error.officialResponse&&!signal?.aborted)return new Response(JSON.stringify(error.officialResponse),{status:200,headers:{'content-type':'application/json; charset=UTF-8'}});throw error;}
+   try{await prepare(current,pageFor(url,options.headers?.Referer),signal,{jsonp:new URL(url).pathname==='/cgi-bin/recommend.py'&&(options.method||'GET')==='GET'});}catch(error){current.page=null;if(error.code==='OFFICIAL_PAGE_UNAVAILABLE'){current.cooldown={until:now()+30000,message:error.message};error.retryAfterSeconds=30;}if(error.officialResponse&&!signal?.aborted){
+    if(error.officialResponse.status_code==='ACCOUNT_RESTRICTED')await roles.requireVerification?.(roleId,error.officialResponse.msg+' · ACCOUNT_RESTRICTED');
+    return new Response(JSON.stringify(error.officialResponse),{status:200,headers:{'content-type':'application/json; charset=UTF-8'}});
+   }throw error;}
    signal?.throwIfAborted();
    const id=crypto.randomUUID(),startedAt=Date.now();current.httpStatuses.delete(responseKey(url));let abort;
    try{

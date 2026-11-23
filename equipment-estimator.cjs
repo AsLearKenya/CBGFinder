@@ -114,10 +114,12 @@ function createEstimator({roles,gate,officialFetch,isCaptcha,isExpired,cacheDire
   if(!Array.isArray(required))throw Error('不支持的材料估价品类');
   for(const family of required)await ensureMaterials(context,context.buyerServer,{family});
  }
- async function preloadMaterials({signal,onRequest,family,onlyServer}={}){
+ async function preloadMaterials({signal,onRequest,family,onlyServer,roleIds}={}){
   if(onlyServer!==undefined&&!/^\d+$/.test(onlyServer))throw Error('材料报价服务器无效');
   if(family&&!V.MATERIAL_FAMILIES.includes(family))throw Error('材料类别无效');
-  const list=roles.list?(await roles.list()).filter(role=>!role.collectionOnly):[];
+  if(roleIds!==undefined&&(!Array.isArray(roleIds)||roleIds.some(id=>typeof id!=='string'||!id)))throw Error('材料报价角色无效');
+  const allowed=roleIds===undefined?null:new Set(roleIds);
+  const list=roles.list?(await roles.list()).filter(role=>!role.collectionOnly&&(!allowed||allowed.has(role.id))):[];
   const errors=new Map();
   for(const stage of family?[family]:V.MATERIAL_FAMILIES){
    const done=new Set(),failedBefore=new Set(errors.keys());
@@ -161,7 +163,7 @@ function createEstimator({roles,gate,officialFetch,isCaptcha,isExpired,cacheDire
   if(!item?.valuationMeta||!item.detailEid||!item.serverId||!Number.isFinite(item.price)||item.price<=0)return null;
   const same=String(item.serverId)===context.buyerServer;
   if(!(item.valuationMeta.crossFeeCents>0||same&&context.buyerOld||context.allowMissingCrossFee))return null;
-  try{const priced=await gem(context,item);const sample=V.sampleBase(item,priced.valueCents,context.settings,now());return {...sample,buyerServerId:context.buyerServer,gemQuotes:priced.quotes,missingCrossFee:!context.manualLink&&!same&&!(item.valuationMeta.crossFeeCents>0)};}catch(error){if(error.valuationFatal||security(error)||context.signal?.aborted)throw error;context.excluded++;context.exclusionReasons.add(error.message);return null;}
+  try{const priced=await gem(context,item);const sample=V.sampleBase(item,priced.valueCents,context.settings,now());return {...sample,gemQuotes:priced.quotes,missingCrossFee:!context.manualLink&&!same&&!(item.valuationMeta.crossFeeCents>0)};}catch(error){if(error.valuationFatal||security(error)||context.signal?.aborted)throw error;context.excluded++;context.exclusionReasons.add(error.message);return null;}
  }
  const hitCount=(target,prepared,rules,context)=>[...prepared.values()].filter(row=>(!context?.sampleUsable||context.sampleUsable(target,row))&&(context?.pricingMatch?context.pricingMatch(target,row):V.similar(target,row,rules))).length;
  async function prepareRows(context,entry,prepared,attempted,targets,rules,counter){

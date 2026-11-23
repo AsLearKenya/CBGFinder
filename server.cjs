@@ -78,7 +78,7 @@ function createServer({upstreamFetch=globalThis.fetch,officialFetch=(roleId,url,
   }
   if(pathname==='/api/material-prices'){
    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),600000);res.on('close',()=>{if(!res.writableEnded)controller.abort();});
-   try{const {family,serverId}=await readJson(req);const result=await estimator.preloadMaterials({signal:controller.signal,family,onlyServer:serverId});if(!res.destroyed)json(res,200,result);}catch(error){if(!res.destroyed)json(res,400,{message:controller.signal.aborted?'材料报价加载已取消或超时':error.message});}finally{clearTimeout(timer);}return;
+   try{const {family,serverId,roleIds}=await readJson(req);const result=await estimator.preloadMaterials({signal:controller.signal,family,onlyServer:serverId,roleIds});if(!res.destroyed)json(res,200,result);}catch(error){if(!res.destroyed)json(res,400,{message:controller.signal.aborted?'材料报价加载已取消或超时':error.message});}finally{clearTimeout(timer);}return;
   }
   if(['/api/equipment-valuation','/api/lingshi-valuation','/api/yupo-valuation','/api/pet-equipment-valuation'].includes(pathname)){
    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),600000),logs=[];res.on('close',()=>{if(!res.writableEnded)controller.abort();});
