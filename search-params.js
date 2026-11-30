@@ -1,5 +1,17 @@
 (function(root,factory){const api=factory(typeof module==='object'&&module.exports?require('./server-catalog.js'):root.ServerCatalog,typeof module==='object'&&module.exports?require('./search-policy.js'):root.SearchPolicy);if(typeof module==='object'&&module.exports)module.exports=api;else root.SearchParams=api;})(typeof globalThis==='object'?globalThis:this,function(serverCatalog,policy){
  'use strict';
+ const searchTypes=Object.freeze({'角色':'overall_search_role','装备':'overall_search_equip','召唤兽':'overall_search_pet','召唤兽装备':'overall_search_pet_equip','灵饰':'overall_search_lingshi','上古玉魄':'yupo_search'});
+ const marketTypes=new Set(Object.values(searchTypes));
+ function isMarketSearchType(type){return marketTypes.has(type);}
+ function isMaterialSearchType(type){return ['search_stone','search_material','search_jl_stone','wuselingchen_search'].includes(type);}
+ function marketFormUrl(type){
+  if(!isMarketSearchType(type))throw Error('该品类尚未接入搜索');
+  return 'https://xyq.cbg.163.com/web/advance/search?search_type='+type+'&act=recommd_by_role&page=1';
+ }
+ function officialSearchPage(category){
+  return marketFormUrl(searchTypes[category]);
+ }
+ const LINGSHI_SEARCH_PAGE=officialSearchPage('灵饰');
  const ENDPOINT='https://xyq.cbg.163.com/cgi-bin/recommend.py';
  const attributeMap={totalDamage:'all_damage',initialDamageIncludingHit:'init_damage',initialDamageExcludingHit:'init_damage_raw',initialSpirit:'init_wakan',totalSpirit:'all_wakan',initialDefense:'init_defense',initialHp:'init_hp',initialAgility:'init_dex',damage:'damage'};
  const has=value=>value!==undefined&&value!==null&&value!=='';
@@ -14,7 +26,7 @@
   const ranges=[];for(const level of selected){const last=ranges.at(-1);if(last&&level===last[1]+10)last[1]=level;else ranges.push([level,level]);}return ranges;
  }
  function baseParams(filters){
-  const f=filters||{},p={act:'recommd_by_role',page:'1',count:'15',search_type:'overall_search_equip',view_loc:'overall_search'};
+  const f=filters||{},p={act:'recommd_by_role',page:'1',count:'15',search_type:searchTypes['装备'],view_loc:'overall_search'};
   if(f.types?.length)p.kindid=numericList(f.types,'装备类型');
   else if(has(f.type))p.kindid=integer(f.type,'装备类型',1,999999);
   if(f.specialSkills?.length)p.special_skill=numericList(f.specialSkills,'特技');
@@ -42,7 +54,7 @@
  const petBooleanFields=['skill_with_suit','is_baobao','no_include_sp_skill','advanced_evol_skill'];
  const petFilterFields=[...Object.keys(petNumericFields),...petListFields,...petBooleanFields,'growth','price_min','price_max','evol_skill_mode','petClasses','neidan_count','pet_sub_type'];
  function petBaseParams(filters){
-  const f=filters||{},p={act:'recommd_by_role',page:'1',count:'15',search_type:'overall_search_pet',view_loc:'overall_search',evol_skill_mode:f.evol_skill_mode==='all'?'1':'0'};
+  const f=filters||{},p={act:'recommd_by_role',page:'1',count:'15',search_type:searchTypes['召唤兽'],view_loc:'overall_search',evol_skill_mode:f.evol_skill_mode==='all'?'1':'0'};
   for(const field of petListFields)if(f[field]?.length&&field!=='classTypes')p[field]=numericList(f[field],field);
   if(!p.type&&f.classTypes?.length)p.type=numericList(f.classTypes,'召唤兽分类');
   for(const [key,[label,max]] of Object.entries(petNumericFields))if(has(f[key]))p[key]=integer(f[key],label,0,max);
@@ -72,7 +84,7 @@
   delete f.ji_yuan_point;delete f.addon_point;return f;
  }
  function roleBaseParams(filters){
-  const f=normalizeRoleFilters(filters),p={act:'recommd_by_role',page:'1',count:'15',search_type:'overall_search_role',view_loc:'overall_search'};
+  const f=normalizeRoleFilters(filters),p={act:'recommd_by_role',page:'1',count:'15',search_type:searchTypes['角色'],view_loc:'overall_search'};
   for(const [key,[label,max]] of Object.entries(roleNumericFields))if(has(f[key]))p[key]=integer(f[key],label,0,key.startsWith('jinjie_rider_scheme_')?(f.jinjie_rider_scheme_use_pct?100:999):max);
   for(const key of roleListFields)if(f[key]?.length)p[key]=numericList(f[key],key);
   for(const key of ['xiangrui_list','perform_effect'])if(f[key]?.length){if(!Array.isArray(f[key])||f[key].some(v=>typeof v!=='string'||!v||v.length>100||v.includes(',')))throw Error('外观选项格式无效');p[key]=[...new Set(f[key])].join(',');}
@@ -97,7 +109,7 @@
  const petEquipFlags=['addon_tizhi','addon_liliang','addon_fali','addon_lingli','addon_naili','addon_minjie','include_no_skill','include_can_cover_skill','addon_sum_include_damage'];
  const petEquipFilterFields=[...Object.keys(petEquipNumericFields),...petEquipFlags,'level_min','level_max','price_min','price_max','equip_pos','xiangqian_stone_attr','repair_failed_times','addon_status'];
  function petEquipBaseParams(filters){
-  const f=filters||{},p={act:'recommd_by_role',page:'1',count:'15',search_type:'overall_search_pet_equip',view_loc:'overall_search'};
+  const f=filters||{},p={act:'recommd_by_role',page:'1',count:'15',search_type:searchTypes['召唤兽装备'],view_loc:'overall_search'};
   for(const [key,label] of Object.entries(petEquipNumericFields))if(has(f[key]))p[key]=integer(f[key],label,0,999999999);
   for(const key of ['level_min','level_max'])if(has(f[key]))p[key]=integer(f[key],'装备等级',5,145);
   for(const key of ['price_min','price_max'])if(has(f[key]))p[key]=priceCents(f[key]);
@@ -112,7 +124,7 @@
  const lingshiBasicFields={damage:'戒指·伤害',defense:'戒指·防御',magic_damage:'耳饰·法伤',magic_defense:'耳饰·法防',fengyin:'手镯·封印',anti_fengyin:'手镯·抗封',speed:'佩饰·速度'};
  const lingshiFilterFields=['price_min','price_max','equip_level_min','equip_level_max','kindid','basicType','basicValue','addedFront','addedBack','synthesizedType','synthesizedValue','suit_effect','suit_effect_level','jinglian_level','repair_fail','special_effect'];
  function lingshiBaseParams(filters){
-  const f=filters||{},p={act:'recommd_by_role',page:'1',count:'15',search_type:'overall_search_lingshi',view_loc:'overall_search',equip_level_min:integer(has(f.equip_level_min)?f.equip_level_min:60,'最低灵饰等级',60,160),equip_level_max:integer(has(f.equip_level_max)?f.equip_level_max:160,'最高灵饰等级',60,160)};
+  const f=filters||{},p={act:'recommd_by_role',page:'1',count:'15',search_type:searchTypes['灵饰'],view_loc:'overall_search',equip_level_min:integer(has(f.equip_level_min)?f.equip_level_min:60,'最低灵饰等级',60,160),equip_level_max:integer(has(f.equip_level_max)?f.equip_level_max:160,'最高灵饰等级',60,160)};
   if(f.kindid?.length){if(!Array.isArray(f.kindid)||f.kindid.some(id=>!['61','62','63','64'].includes(String(id))))throw Error('灵饰类型无效');p.kindid=numericList(f.kindid,'灵饰类型');}
   for(const key of ['price_min','price_max'])if(has(f[key]))p[key]=priceCents(f[key]);
   if(has(f.basicType)){if(!Object.hasOwn(lingshiBasicFields,f.basicType))throw Error('灵饰基础属性无效');p[f.basicType]=integer(has(f.basicValue)?f.basicValue:1,'基础属性',0,10000);}else if(has(f.basicValue))throw Error('请选择基础属性类型');
@@ -129,7 +141,7 @@
  const yupoAttrIds=['101','102','103','104','105','106','107','108','109','201','202','203','204','205','206','207','208','209','210','211'];
  const yupoFilterFields=['price_min','price_max','equip_type','same_prop_cnt','special_teji','special_daoju','init_attrsType','init_attrsValue','base_attrs1Type','base_attrs1Value','base_attrs2Type','base_attrs2Value','total_attrsType','total_attrsValue','minghun_effectType','minghun_effectValue','minghun_level_min','include_ext_mh_lv'];
  function yupoBaseParams(f={}){
-  const p={act:'recommd_by_role',page:'1',count:'15',search_type:'yupo_search',view_loc:'overall_search'};
+  const p={act:'recommd_by_role',page:'1',count:'15',search_type:searchTypes['上古玉魄'],view_loc:'overall_search'};
   for(const key of ['price_min','price_max'])if(has(f[key]))p[key]=priceCents(f[key]);
   if(has(p.price_min)&&has(p.price_max)&&Number(p.price_min)>Number(p.price_max))throw Error('最低价格不能高于最高价格');
   for(const [key,allowed] of [['equip_type',['61717','61718']],['special_teji',Array.from({length:10},(_,i)=>String(61750+i))],['special_daoju',Array.from({length:12},(_,i)=>String(61738+i))]])if(f[key]!==undefined){if(!Array.isArray(f[key])||f[key].some(id=>!allowed.includes(String(id))))throw Error('上古玉魄选项无效');if(f[key].length)p[key]=numericList(f[key],'上古玉魄选项');}
@@ -146,7 +158,7 @@
   if(f.include_ext_mh_lv===true)p.include_ext_mh_lv='1';
   return p;
  }
- function supportsCategory(category){return ['装备','召唤兽','角色','召唤兽装备','灵饰','上古玉魄'].includes(category);}
+ function supportsCategory(category){return Object.hasOwn(searchTypes,category);}
  function normalizeServers(servers,{allowExcess=false}={}){
   if(!Array.isArray(servers))throw Error('服务器选择格式无效');
   const ids=new Set(servers.map(s=>integer(s.id,'服务器 ID',1,999999)));
@@ -180,8 +192,27 @@
   // Without a pager, a full page may have a successor, even if it is the last nonempty page.
   return response.equip_list.length>=count?page+1:null;
  }
- function requestUrl(plan,now=Date.now()){return ENDPOINT+'?'+new URLSearchParams({callback:'cbg_raw_response',_:String(now),...plan.params}).toString();}
+ function requestUrl(plan,now=Date.now()){
+  const params=plan.params;
+  if(!isMarketSearchType(params.search_type)&&!isMaterialSearchType(params.search_type))return ENDPOINT+'?'+new URLSearchParams({callback:'cbg_raw_response',_:String(now),...params});
+  const query=new URLSearchParams({client_type:'web',nweb:'1',...params});
+  if(params.search_type!==searchTypes['灵饰'])return ENDPOINT+'?'+query;
+  const added=[];
+  for(const [key,value] of Object.entries(params)){
+   if(key.startsWith('added_attr.')){
+    const count=Number(integer(value,'附加属性条数',1,3));
+    for(let i=0;i<count;i++)added.push(key.slice('added_attr.'.length));
+    query.delete(key);
+   }
+  }
+  for(const [from,to] of [['equip_level_min','level_min'],['equip_level_max','level_max']]){
+   if(query.has(from)){query.set(to,query.get(from));query.delete(from);}
+  }
+  query.delete('added_attr_logic');query.delete('view_loc');
+  if(added.length)query.set('added_attr',added.join(','));
+  return ENDPOINT+'?'+query;
+ }
  function roleTaskError(tasks,task){if(policy.roleTaskLimit==null||!task.roleId)return "";const peers=tasks.filter(t=>t.roleId===task.roleId);return peers.findIndex(t=>t.id===task.id)>=policy.roleTaskLimit?`同一角色最多绑定${policy.roleTaskLimit}个任务，请删除多余任务或改绑其他角色`:"";}
  function roleEnabledTaskError(tasks,task){if(!task.roleId||!task.enabled)return '';return tasks.filter(t=>t.id!==task.id&&t.roleId===task.roleId&&t.enabled).length>=policy.roleEnabledTaskLimit?`同一角色最多开启${policy.roleEnabledTaskLimit}个任务，请先关闭其他任务`:'';}
- return {roleEnabledTaskError,normalizeRoleFilters,yupoFilterFields,yupoBaseParams,lingshiBasicFields,lingshiFilterFields,lingshiBaseParams,petEquipNumericFields,petEquipFlags,petEquipFilterFields,petEquipBaseParams,policy,roleTaskError,normalizeServers,ENDPOINT,attributeMap,roleNumericGroups,roleNumericFields,roleFilterFields,roleBaseParams,petNumericFields,petFilterFields,petBaseParams,supportsCategory,priceCents,levelRanges,baseParams,buildPlans,pagePlan,nextPage,requestUrl};
+ return {searchTypes,officialSearchPage,isMarketSearchType,isMaterialSearchType,marketFormUrl,LINGSHI_SEARCH_PAGE,roleEnabledTaskError,normalizeRoleFilters,yupoFilterFields,yupoBaseParams,lingshiBasicFields,lingshiFilterFields,lingshiBaseParams,petEquipNumericFields,petEquipFlags,petEquipFilterFields,petEquipBaseParams,policy,roleTaskError,normalizeServers,ENDPOINT,attributeMap,roleNumericGroups,roleNumericFields,roleFilterFields,roleBaseParams,petNumericFields,petFilterFields,petBaseParams,supportsCategory,priceCents,levelRanges,baseParams,buildPlans,pagePlan,nextPage,requestUrl};
 });

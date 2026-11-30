@@ -104,7 +104,7 @@
    description,customDescription:text(raw.diy_desc),summary:text(raw.desc_sumup),
    status:sellingStatus,fairShow,fairShowEnd:text(raw.fair_show_end_time),fairShowLeft:fairShow?text(raw.fair_show_end_time_left):'',
    remaining:text(raw.onsale_expire_time_desc),expireTime:text(raw.expire_time||raw.time_left),sellingTime:text(raw.selling_time),sellingAgo:text(raw.selling_time_ago_desc),
-   collectCount:has(raw.collect_num)?String(raw.collect_num):'',collected:[true,1,'1'].includes(raw.has_collect),orderSn:/^\d{1,10}_\d{1,16}_\d{1,20}$/.test(String(raw.game_ordersn||''))?String(raw.game_ordersn):'',
+   collectCount:has(raw.collect_num)?String(raw.collect_num):'',collected:[true,1,'1'].includes(raw.have_collect??raw.has_collect),orderSn:/^\d{1,10}_\d{1,16}_\d{1,20}$/.test(String(raw.game_ordersn||''))?String(raw.game_ordersn):'',
    crossFee:Number(raw.cross_server_poundage)>0?money(raw.cross_server_poundage):'',reservationFee:Number(raw.fair_show_poundage)>0?money(raw.fair_show_poundage):'',
    seller:text(raw.seller_nickname),orderNumber:text(raw.game_ordersn||raw.eid||raw.equip_sn),
    tags:[...specialSkills,...specialEffects,...suitNames]

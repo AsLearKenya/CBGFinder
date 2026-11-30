@@ -7,8 +7,9 @@ function decodeDescription(input){
  if(!value.startsWith('@'))return value;
  if(!match)throw Error('商品描述编码无法识别');
  const data=JSON.parse(Buffer.from(match[2],'base64').toString('latin1'));
- if(typeof data.d!=='string')throw Error('商品描述数据无效');
- return Array.from(data.d,(c,i)=>String.fromCharCode(c.charCodeAt(0)^match[1].charCodeAt(i%match[1].length))).join('');
+ const encoded=typeof data==='string'?data:data?.d;
+ if(typeof encoded!=='string')throw Error('商品描述数据无效');
+ return encoded.split('').map((char,index)=>String.fromCharCode(char.charCodeAt(0)^match[1].charCodeAt(index%match[1].length))).join('');
 }
 function parseLpc(source){
  if(source.length>1000000)throw Error('商品属性内容过大');let i=0,nodes=0;
@@ -32,10 +33,66 @@ function readJsonVariable(html,name){
  const match=new RegExp('(?:\\b(?:var|let|const)\\s+|\\bwindow\\.)'+name+'\\s*=\\s*').exec(html);if(!match)return null;const start=match.index+match[0].length;if(html[start]!=='{')return null;let depth=0,quoted=false,escaped=false;
  for(let i=start;i<html.length;i++){const ch=html[i];if(quoted){if(escaped)escaped=false;else if(ch==='\\')escaped=true;else if(ch==='"')quoted=false;continue;}if(ch==='"'){quoted=true;continue;}if(ch==='{')depth++;if(ch==='}'&&!--depth){try{return JSON.parse(html.slice(start,i+1));}catch{return null;}}}return null;
 }
-function parseDetail(html){
+const DETAIL_ENDPOINT='https://xyq.cbg.163.com/cgi/api/get_equip_detail';
+function detailUrl(serverId,eid){
+ if(!/^[1-9]\d{0,5}$/.test(String(serverId))||!/^\d{15}-\d+-[A-Za-z0-9]{1,40}$/.test(String(eid)))throw Error('商品详情参数无效');
+ return DETAIL_ENDPOINT+'?'+new URLSearchParams({client_type:'web',_preload:'web',serverid:serverId,eid});
+}
+function detailPage(serverId,eid){
+ detailUrl(serverId,eid);
+ return 'https://xyq.cbg.163.com/web/equip/'+serverId+'/'+eid;
+}
+function collectionPage(serverId,orderSn,eid){
+ if(!/^[1-9]\d{0,5}$/.test(String(serverId))||!/^\d{1,10}_\d{1,16}_\d{1,20}$/.test(String(orderSn)))throw Error('收藏参数无效');
+ return eid?detailPage(serverId,eid):'https://xyq.cbg.163.com/web/';
+}
+function detailByOrderUrl(serverId,orderSn){
+ collectionPage(serverId,orderSn);
+ return DETAIL_ENDPOINT+'?'+new URLSearchParams({client_type:'web',_preload:'web',serverid:serverId,ordersn:orderSn});
+}
+function readModernDetail(body,identity){
+ const data=JSON.parse(body);
+ if(String(data?.status)!=='1')throw Error([clean(data?.msg||data?.message),clean(data?.status_code||data?.code)].filter(Boolean).join(' · ')||'官网未能提供商品详情');
+ const equip=data.equip;
+ if(!equip||typeof equip!=='object'||Array.isArray(equip))throw Error('官网响应缺少商品详情');
+ if(identity&&((equip.eid&&equip.eid!==identity.eid)||((equip.serverid??equip.server_id)!=null&&String(equip.serverid??equip.server_id)!==String(identity.serverId))))throw Error('官网返回的商品或服务器与请求不符');
+ return equip;
+}
+function isDetailJson(body){return /^\s*\{/.test(body);}
+function parseDetail(body,identity){
+ if(isDetailJson(body)){
+  const equip=readModernDetail(body,identity);
+  const raw=equip.equip_desc;
+  if(typeof raw!=='string'||!raw.trim())throw Error('官网未返回完整商品属性');
+  const field=key=>{
+   const value=key==='equip_name'?equip.equip_name||equip.format_equip_name:equip[key];
+   return value==null?'':String(value);
+  };
+  const listingField=key=>equip[key];
+  const price=Number.isSafeInteger(Number(equip.price))&&equip.price!=null&&equip.price!==''?(Number(equip.price)/100).toFixed(2):'';
+  const description=Yupo.renderDescription(decodeDescription(raw)),pet=/^[^;]+;\d+;\d+;/.test(description)&&description.split(';').length>=30;
+  return describe({description,pet,field,listingField,lore:typeof equip.client_equip_desc==='string'?equip.client_equip_desc:'',dict:equip.split_equip_dict,price});
+ }
+ const html=body;
  const match=html.match(/<textarea\b[^>]*\bid="(pet_desc|equip_desc_value)"[^>]*>([\s\S]*?)<\/textarea>/i);
  if(!match)throw Error(/登录|do_anon_auth|show_login/.test(html)?'登录状态已失效':'商品详情暂不可用，商品可能已下架');
- const decoded=decodeDescription(entity(match[2])),description=Yupo.renderDescription(decoded),pet=match[1]==='pet_desc';
+ const description=Yupo.renderDescription(decodeDescription(entity(match[2]))),pet=match[1]==='pet_desc';
+ const equipBlock=html.match(/\bvar\s+equip\s*=\s*\{([\s\S]*?)\n\};/)?.[1]||'';
+ function readField(block,key){
+  const m=block.match(new RegExp('"'+key+'"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*"|\\x27[^\\x27]*\\x27|[0-9]+|true|false)'));
+  if(!m)return '';
+  return m[1].startsWith('"')?JSON.parse(m[1]):m[1].replace(/^'|'$/g,'');
+ }
+ const field=key=>readField(equipBlock,key);
+ const loreMatch=!pet&&html.match(/\bvar\s+client_equip_desc\s*=\s*("(?:[^"\\]|\\.)*")\s*;/);
+ let lore='';if(loreMatch){try{lore=JSON.parse(loreMatch[1]);}catch{}}
+ // EquipInfo describes the advertised item; ServerInfo/login cookies describe the viewer.
+ const advertised=html.match(/\bvar\s+EquipInfo\s*=\s*\{([\s\S]*?)\n\};/)?.[1]||'',advertisedEid=readField(advertised,'eid'),advertisedServer=readField(advertised,'server_id');
+ const hasAdvertisedServer=advertisedEid&&advertisedEid===field('eid')&&String(advertisedServer)===String(field('server_id')||field('serverid'));
+ const listingField=key=>hasAdvertisedServer&&['server_name','area_name'].includes(key)?readField(advertised,key)||field(key):field(key);
+ return describe({description,pet,field,listingField,lore,dict:readJsonVariable(html,'split_equip_dict'),price:field('price')});
+}
+function describe({description,pet,field,listingField,lore,dict,price}){
  const roleRaw=!pet&&description.trim().startsWith('([')?parseLpc(description):null;
  const roleInfo=roleRaw&&hasRoleFields(roleRaw)?parseRoleData(roleRaw):null;
  const sections=[];let petInfo=null;
@@ -63,27 +120,16 @@ function parseDetail(html){
   if(other.summon_equip4_type){count++;sections.push({title:'召唤兽饰品',lines:clean(other.summon_equip4_desc).split('\n').filter(Boolean)});}
   if(!count)sections.push({title:'召唤兽装备',lines:['未携带装备']});
  }
- const equipBlock=html.match(/\bvar\s+equip\s*=\s*\{([\s\S]*?)\n\};/)?.[1]||'';
- function readField(block,key){const m=block.match(new RegExp('"'+key+'"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*"|\\x27[^\\x27]*\\x27|[0-9]+|true|false)'));if(!m)return '';return m[1].startsWith('"')?JSON.parse(m[1]):m[1].replace(/^'|'$/g,'');}
- const field=key=>readField(equipBlock,key);
- const loreMatch=!pet&&html.match(/\bvar\s+client_equip_desc\s*=\s*("(?:[^"\\]|\\.)*")\s*;/);
- let lore='';if(loreMatch){try{lore=JSON.parse(loreMatch[1]);}catch{}}
  const listing={};
- for(const key of ['is_split_main_role','is_split_independent_role','accept_bargain','kindid','equip_type','server_name','area_name','game_ordersn','order_sn','collect_num','expire_time','onsale_expire_time_desc','cross_server_poundage','cross_server_poundage_discount','gem_level','jinglian_level','repair_fail','hole_num','all_damage','init_damage','init_damage_raw','shanghai','mingzhong','init_wakan','all_wakan','init_defense','init_hp','init_dex','gem_value','special_skill','special_effect','suit_effect']){const value=field(key);if(value!=='')listing[key]=value;}
- // EquipInfo describes the advertised item; ServerInfo/login cookies describe the viewer.
- const advertised=html.match(/\bvar\s+EquipInfo\s*=\s*\{([\s\S]*?)\n\};/)?.[1]||'',advertisedEid=readField(advertised,'eid'),advertisedServer=readField(advertised,'server_id');
- if(advertisedEid&&advertisedEid===field('eid')&&String(advertisedServer)===String(field('server_id')||field('serverid'))){
-  for(const key of ['server_name','area_name']){const value=readField(advertised,key);if(value)listing[key]=value;}
- }
+ for(const key of ['is_split_main_role','is_split_independent_role','accept_bargain','kindid','equip_type','server_name','area_name','game_ordersn','order_sn','collect_num','expire_time','onsale_expire_time_desc','cross_server_poundage','cross_server_poundage_discount','gem_level','jinglian_level','repair_fail','hole_num','all_damage','init_damage','init_damage_raw','shanghai','mingzhong','init_wakan','all_wakan','init_defense','init_hp','init_dex','gem_value','special_skill','special_effect','suit_effect']){const value=listingField(key);if(value!=null&&value!=='')listing[key]=value;}
  if(!listing.game_ordersn&&listing.order_sn)listing.game_ordersn=listing.order_sn;
  if(!listing.equip_type&&!roleInfo&&!pet){const name=field('equip_name'),entry=Object.entries(require('./role-detail-config.js').equip_info).find(([,value])=>value.name===name);if(entry)listing.equip_type=entry[0];}
  if(roleInfo){
   const yes=v=>[true,1,'1','true'].includes(v);
   if(listing.is_split_independent_role!==undefined||listing.is_split_main_role!==undefined){roleInfo.saleMode=yes(listing.is_split_independent_role)?'split':'whole';roleInfo.saleModeKnown=true;}
-  const dict=readJsonVariable(html,'split_equip_dict');
   for(const child of roleInfo.children||[]){const data=dict?.[child.independentEid];if(!data||typeof data!=='object')continue;const server=String(data.serverid??data.server_id??'');if(/^[1-9]\d{0,5}$/.test(server))child.independentServerId=server;}
  }
  const equipEntry=require('./role-detail-config.js').equip_info[listing.equip_type];if(equipEntry?.desc?.includes('【装备角色】女'))listing.equip_gender='女';
- return {listing,roleInfo,petInfo,market:{remaining:field('expire_time_desc'),id:field('equipid'),status:field('is_selling')==='1'?'已上架':field('is_selling')==='0'?'未上架':'',acceptBargain:field('can_bargin')===''?null:['1','true'].includes(field('can_bargin')),fairShow:field('is_pass_fair_show')==='0',fairShowEnd:field('fair_show_end_time'),fairShowRemaining:field('fair_show_end_time_left')},styledDescription:pet||roleInfo?'':description,lore,name:roleInfo?.name||field('equip_name')|| (pet?description.split(';')[0]:'装备详情'),category:roleInfo?'角色':pet?'召唤兽':/上古玉魄/.test(field('equip_name'))||['61717','61718'].includes(String(field('equip_type')))?'上古玉魄':field('kindid')==='29'?'召唤兽装备':['61','62','63','64'].includes(String(field('kindid')))?'灵饰':'装备',level:roleInfo?.level??field('equip_level'),price:field('price'),sections};
+ return {listing,roleInfo,petInfo,market:{remaining:field('expire_time_desc')||field('onsale_expire_time_desc'),id:field('equipid'),status:field('is_selling')==='1'||field('status')==='2'?'已上架':field('is_selling')==='0'||['0','1','4','5','6'].includes(field('status'))?'未上架':'',acceptBargain:(field('can_bargin')||field('accept_bargain'))===''?null:['1','true'].includes(field('can_bargin')||field('accept_bargain')),fairShow:['0','false'].includes(field('is_pass_fair_show')||field('pass_fair_show')),fairShowEnd:field('fair_show_end_time'),fairShowRemaining:field('fair_show_end_time_left')},styledDescription:pet||roleInfo?'':description,lore,name:roleInfo?.name||field('equip_name')|| (pet?description.split(';')[0]:'装备详情'),category:roleInfo?'角色':pet?'召唤兽':/上古玉魄/.test(field('equip_name'))||['61717','61718'].includes(String(field('equip_type')))?'上古玉魄':field('kindid')==='29'?'召唤兽装备':['61','62','63','64'].includes(String(field('kindid')))?'灵饰':'装备',level:roleInfo?.level??field('equip_level'),price,sections};
 }
-if(typeof module==='object')module.exports={parseDetail,parseLpc,decodeDescription};
+if(typeof module==='object')module.exports={parseDetail,parseLpc,decodeDescription,detailUrl,detailPage,collectionPage,detailByOrderUrl,isDetailJson,readModernDetail};

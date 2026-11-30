@@ -11,6 +11,11 @@ function parse(text){try{return JSON.parse(text.replace(/^\s*[\w.$]+\s*\(/,'').r
 function safeRole(role){return {id:role.roleid,name:role.nickname||role.roleid,level:getLevel(role),locked:!!role.is_locked};}
 function cookie(session,name){return session.header('https://xyq.cbg.163.com/').split('; ').find(value=>value.startsWith(name+'='))?.slice(name.length+1);}
 function validateServer(server){if(!server||!Number.isInteger(Number(server.id))||Number(server.id)<1||!Number.isInteger(Number(server.regionId))||Number(server.regionId)<1||typeof server.name!=='string'||!server.name||typeof server.region!=='string'||!server.region)throw Error('请选择有效的登录服务器');return {id:Number(server.id),name:server.name,regionId:String(server.regionId),region:server.region};}
+function webLoginUrl(server){
+ const url=new URL('https://xyq-web.cbg.163.com/web/show_login');
+ url.search=new URLSearchParams({step:'urs',areaid:String(server.regionId),area_name:server.region,serverid:String(server.id),server_name:server.name}).toString();
+ return url.href;
+}
 class LoginService{
  async login(account,password,inputServer){
   const server=validateServer(inputServer);
@@ -34,6 +39,7 @@ class LoginService{
   const query=new URLSearchParams({...loginQuery,act:'check_suc_login',username:un,equip_id:''});
   await session.navigate('https://xyq.cbg.163.com/cgi-bin/reg_login.py?'+query,top);
   const response=await session.navigate('https://xyq.cbg.163.com/cgi-bin/login.py?'+new URLSearchParams({act:'show_role_select_page',serverid:String(server.id)}),top);
+  if(new URL(response.url).origin==='https://xyq-web.cbg.163.com')throw Object.assign(Error('请在新版官网登录并选择角色，完成登录验证'),{code:'LOGIN_VERIFICATION_REQUIRED',loginSession:session});
   if(response.http!==200)throw Error('获取角色列表失败');
   const html=new TextDecoder('gb18030').decode(response.body);
   if(html.includes('登录超时'))throw Error('藏宝阁登录超时，请重试');
@@ -48,4 +54,4 @@ class LoginService{
   return {gameRoleId:role.roleid,nickname:role.nickname||role.roleid,level:Number(cookie(context.session,'login_user_level'))||getLevel(role),school:cookie(context.session,'login_user_school')||'',cookies:[...context.session.cookies.values()]};
  }
 }
-module.exports={LoginService,validateServer};
+module.exports={LoginService,validateServer,webLoginUrl};

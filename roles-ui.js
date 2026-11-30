@@ -1,5 +1,6 @@
 let availableRoles=[],roleLoadState='loading',roleLoadError='',roleEvents=[],rolePending=null,roleModalVersion=0,roleLoadPromise=null,roleLoginServerKey='';
 const roleOperations=new Set();
+let desktopVerificationFlow=null;
 function searchRoles(){return availableRoles.filter(role=>role.collectionOnly!==true);}
 function collectionRoles(){return [...availableRoles].sort((a,b)=>Number(b.collectionOnly===true)-Number(a.collectionOnly===true));}
 async function roleApi(path,data){let response;try{response=await fetch('/api/'+path,data===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});}catch{throw Error('无法连接本地服务，请确认服务已启动后重试。');}let result;try{result=await response.json();}catch{throw Error('本地服务响应异常，请确认已运行 npm start');}if(!response.ok)throw Error(result.message||'操作失败');return result;}
@@ -12,7 +13,7 @@ function loadRoles(){
    if(!Array.isArray(data.roles))throw Error('角色列表响应异常，请重试。');
    if(data.officialVerificationWindow&&!window.desktopVerification)window.desktopVerification={open:input=>roleApi('verification/window/open',input),finish:input=>roleApi('verification/window/finish',input),onClosed(){}};
    availableRoles=data.roles;roleLoadState='ready';if(typeof startupActivity!=='undefined'&&startupActivity.error.startsWith('角色读取失败：'))startupActivity.error='';
-   let changed=false;for(const task of state.tasks){if(availableRoles.some(role=>role.id===task.roleId&&role.collectionOnly)){const previous={...task};task.resultRoleId=task.resultRoleId||task.roleId;task.roleId='';task.enabled=false;task.nextRunAt=null;task.lastError='原绑定角色仅用于收藏，请重新绑定搜索角色';cancelTaskSearch(task.id);if(typeof preserveTaskValuationCaches==='function')preserveTaskValuationCaches(previous,task);changed=true;}}for(const task of state.tasks){const role=availableRoles.find(role=>role.id===task.roleId);if(role?.lastVerifiedAt>(task.lastRunAt||0)&&!role.requestQueue?.blocked&&/CAPTCHA_AUTH|验证码/.test(task.lastError||'')){task.lastError='';taskScheduler.reset(task);changed=true;}}for(const task of state.tasks)if(task.enabled&&!availableRoles.some(role=>role.id===task.roleId)){task.enabled=false;task.nextRunAt=null;changed=true;}if(changed)persist();
+   let changed=false;for(const task of state.tasks){if(availableRoles.some(role=>role.id===task.roleId&&role.collectionOnly)){const previous={...task};task.resultRoleId=task.resultRoleId||task.roleId;task.roleId='';task.enabled=false;task.nextRunAt=null;task.lastError='原绑定角色仅用于收藏，请重新绑定搜索角色';cancelTaskSearch(task.id);if(typeof preserveTaskValuationCaches==='function')preserveTaskValuationCaches(previous,task);changed=true;}}for(const task of state.tasks){const role=availableRoles.find(role=>role.id===task.roleId);if(role?.lastVerifiedAt>(task.lastRunAt||0)&&!role.requestQueue?.blocked&&isRecoveryError(task.lastError)){task.lastError='';taskScheduler.reset(task);changed=true;}}for(const task of state.tasks)if(task.enabled&&!availableRoles.some(role=>role.id===task.roleId)){task.enabled=false;task.nextRunAt=null;changed=true;}if(changed)persist();
   }catch(error){roleLoadState='error';roleLoadError=error.message;}
   finally{roleLoadPromise=null;render();}
  })();return roleLoadPromise;
@@ -20,7 +21,7 @@ function loadRoles(){
 async function loadRoleEvents(){try{const events=(await roleApi('activity')).events,changed=JSON.stringify(events)!==JSON.stringify(roleEvents);roleEvents=events;if(changed){if(page==='logs')render();await loadRoles();}}catch{}}
 function roleLabel(id){const role=availableRoles.find(role=>role.id===id);return role?`${role.nickname||'角色'} · ${role.server?.name||'未知服务器'}${role.level!==null?' · '+role.level+'级':''}`:'未绑定有效角色';}
 function rolesView(){
- const content=roleLoadState==='loading'&&!availableRoles.length?empty('正在读取角色',''):roleLoadState==='error'&&!availableRoles.length?`<div class="role-empty"><p>${esc(roleLoadError)}</p><button class="button secondary" data-action="reload-roles">重新加载</button></div>`:!availableRoles.length?`<div class="role-empty">${icon('role')}<h3>还没有添加角色</h3><p>登录账号并选择角色后，就可以创建搜索任务。</p><button class="button primary" data-action="add-role">添加角色</button></div>`:`<div class="roles-grid">${availableRoles.map(role=>`<article class="role-card" data-role-card="${esc(role.id)}"><div class="role-card-heading"><span class="task-art art-role">${icon('role')}</span><div><h3>${esc(role.nickname)} ${role.collectionOnly?'<span class="tag">仅用于收藏</span>':''} ${role.level!==null?`<small>${role.level}级</small>`:''}</h3><p>${esc(role.server.region)} / ${esc(role.server.name)}</p></div><span class="status ${role.status==='ready'?'':'paused'}"><i></i>${roleOperations.has(role.id)||role.refreshing?'刷新中':role.status==='ready'?'可用':'需要处理'}</span></div><dl><dt>账号</dt><dd>${esc(role.account)}</dd><dt>角色 ID</dt><dd>${esc(role.gameRoleId)}</dd><dt>最近刷新</dt><dd>${role.lastRefreshedAt?dateTime(role.lastRefreshedAt):'—'}</dd><dt>自动刷新</dt><dd>${!role.collectionOnly&&role.refreshIntervalMinutes?'每 '+role.refreshIntervalMinutes+' 分钟':'未开启'}</dd><dt>下次刷新</dt><dd>${role.refreshing?'正在刷新':role.nextRefreshAt?dateTime(role.nextRefreshAt):'—'}</dd><dt>失败重试</dt><dd>最多 ${role.refreshRetryLimit??2} 次，同一角色共用</dd>${role.collectionOnly?'<dt>用途</dt><dd>仅收藏，不绑定任务、不加载材料报价</dd>':`<dt>绑定任务</dt><dd>${state.tasks.filter(task=>task.roleId===role.id).length} 个（不限数量，最多开启3个）</dd>`}<dt>请求通道</dt><dd>所有角色合计最多 ${SearchParams.policy.roleConcurrency} 并发，启动间隔 ${SearchParams.policy.minRequestGapMs/1000} 秒</dd><dt>请求队列</dt><dd>${role.requestQueue?.active||0} 执行 · ${role.requestQueue?.queued||0} 等待</dd></dl>${role.requestQueue?.blocked?`<p class="error">${esc(role.requestQueue.blocked)}</p>`:''}${role.lastError?`<p class="error">${esc(role.lastError)}</p>`:''}<div class="role-card-actions"><button class="button secondary" data-manual-verify-role="${esc(role.id)}" ${roleOperations.has(role.id)?'disabled':''}>安全验证</button><button class="button secondary" data-refresh-role="${esc(role.id)}" ${roleOperations.has(role.id)||role.refreshing?'disabled':''}>刷新cookie</button><button class="button secondary" data-role-cookie-settings="${esc(role.id)}" ${roleOperations.has(role.id)||role.refreshing?'disabled':''}>角色设置</button><button class="text-button" data-delete-role="${esc(role.id)}">删除角色</button></div></article>`).join('')}</div>`;
+ const content=roleLoadState==='loading'&&!availableRoles.length?empty('正在读取角色',''):roleLoadState==='error'&&!availableRoles.length?`<div class="role-empty"><p>${esc(roleLoadError)}</p><button class="button secondary" data-action="reload-roles">重新加载</button></div>`:!availableRoles.length?`<div class="role-empty">${icon('role')}<h3>还没有添加角色</h3><p>登录账号并选择角色后，就可以创建搜索任务。</p><button class="button primary" data-action="add-role">添加角色</button></div>`:`<div class="roles-grid">${availableRoles.map(role=>`<article class="role-card" data-role-card="${esc(role.id)}"><div class="role-card-heading"><span class="task-art art-role">${icon('role')}</span><div><h3>${esc(role.nickname)} ${role.collectionOnly?'<span class="tag">仅用于收藏</span>':''} ${role.level!==null?`<small>${role.level}级</small>`:''}</h3><p>${esc(role.server.region)} / ${esc(role.server.name)}</p></div><span class="status ${role.status==='ready'?'':'paused'}"><i></i>${roleOperations.has(role.id)||role.refreshing?'刷新中':role.status==='ready'?'可用':'需要处理'}</span></div><dl><dt>账号</dt><dd>${esc(role.account)}</dd><dt>角色 ID</dt><dd>${esc(role.gameRoleId)}</dd><dt>最近刷新</dt><dd>${role.lastRefreshedAt?dateTime(role.lastRefreshedAt):'—'}</dd><dt>自动刷新</dt><dd>${!role.collectionOnly&&role.refreshIntervalMinutes?'每 '+role.refreshIntervalMinutes+' 分钟':'未开启'}</dd><dt>下次刷新</dt><dd>${role.refreshing?'正在刷新':role.nextRefreshAt?dateTime(role.nextRefreshAt):'—'}</dd><dt>失败重试</dt><dd>最多 ${role.refreshRetryLimit??2} 次，同一角色共用</dd>${role.collectionOnly?'<dt>用途</dt><dd>仅收藏，不绑定任务、不加载材料报价</dd>':`<dt>绑定任务</dt><dd>${state.tasks.filter(task=>task.roleId===role.id).length} 个（不限数量，最多开启3个）</dd>`}<dt>请求通道</dt><dd>所有角色合计最多 ${SearchParams.policy.roleConcurrency} 并发，启动间隔 ${SearchParams.policy.minRequestGapMs/1000} 秒</dd><dt>请求队列</dt><dd>${role.requestQueue?.active||0} 执行 · ${role.requestQueue?.queued||0} 等待</dd></dl>${role.requestQueue?.blocked?`<p class="error">${esc(role.requestQueue.blocked)}</p>`:''}${role.lastError?`<p class="error">${esc(role.lastError)}</p>`:''}<div class="role-card-actions">${desktopVerificationFlow?.roleId===role.id?`<button class="button secondary" data-action="focus-official-verification" ${desktopVerificationFlow.busy?'disabled':''}>打开验证窗口</button><button class="button primary" data-action="finish-official-verification" ${desktopVerificationFlow.busy?'disabled':''}>验证完成</button>`:`<button class="button secondary" data-manual-verify-role="${esc(role.id)}" ${roleOperations.has(role.id)?'disabled':''}>安全验证</button>`}<button class="button secondary" data-refresh-role="${esc(role.id)}" ${roleOperations.has(role.id)||role.refreshing?'disabled':''}>刷新cookie</button><button class="button secondary" data-role-cookie-settings="${esc(role.id)}" ${roleOperations.has(role.id)||role.refreshing?'disabled':''}>角色设置</button><button class="text-button" data-delete-role="${esc(role.id)}">删除角色</button></div></article>`).join('')}</div>`;
  return heading('角色管理','登录一次并保存角色，任务会自动维护对应角色的登录会话。',`<button class="button primary" data-action="add-role">${icon('plus')}添加角色</button>`,'YOUR GAME ROLES')+(roleLoadError&&availableRoles.length?`<p class="error" role="alert">${esc(roleLoadError)}</p>`:'')+content;
 }
 function openRoleCookieSettings(id){
@@ -53,7 +54,7 @@ function openRoleLogin(){
  openModal(`<div class="modal-head"><h2 id="dialog-title">添加角色</h2><button class="icon-button" data-action="close" aria-label="关闭">${icon('close')}</button></div><div class="role-login-warning" role="note"><strong>建议使用 50 级以上的小号</strong><p>使用高价值账号导致的损失概不负责。</p></div><p>账号需在所选服务器下拥有角色。</p><form id="role-login-form"><div class="form-field"><label for="role-account">游戏账号</label><input id="role-account" name="account" autocomplete="username" required maxlength="254" placeholder="网易游戏账号"></div><div class="form-field"><label for="role-password">密码</label><input id="role-password" name="password" type="password" autocomplete="current-password" required maxlength="117"></div><div class="form-field"><label for="choose-role-server">登录服务器</label><button type="button" id="choose-role-server" class="server-picker-button" data-action="choose-role-server"><span>选择有角色的服务器</span>${icon('arrow')}</button></div><label class="collection-role-default"><input type="checkbox" name="collectionOnly">仅用于收藏</label><p class="role-storage-note">登录信息加密保存在本机，用于会话过期后重新登录。保存前需要选择角色。</p><p id="role-error" class="error" role="alert"></p><div class="modal-actions"><span id="role-login-progress"></span><button type="submit" class="button primary">登录并获取角色</button></div></form>`,'role-editor');
 }
 function renderRoleLoginVerification(){
- openModal(`<div class="modal-head"><h2 id="dialog-title">完成官方登录验证</h2><button class="icon-button" data-action="close" aria-label="关闭">${icon('close')}</button></div><p>已打开独立的官方登录窗口。请在该窗口登录并完成验证码或将军令验证，停留在角色选择页后点击继续。</p><p>此窗口与本次添加角色使用同一会话，验证后可直接获取角色。</p><p id="role-error" class="error" role="alert"></p><div class="modal-actions"><button class="button secondary" data-action="focus-role-login">显示官方窗口</button><button class="button primary" data-action="complete-role-login">已完成验证，获取角色</button></div>`,'role-editor');
+ openModal(`<div class="modal-head"><h2 id="dialog-title">完成官方登录验证</h2><button class="icon-button" data-action="close" aria-label="关闭">${icon('close')}</button></div><p>已打开独立的官方登录窗口。请在该窗口登录并完成验证码或将军令验证，在官网选好区服和角色后点击继续。</p><p>此窗口与本次添加角色使用同一会话，验证后可直接获取角色。</p><p id="role-error" class="error" role="alert"></p><div class="modal-actions"><button class="button secondary" data-action="focus-role-login">显示官方窗口</button><button class="button primary" data-action="complete-role-login">已完成验证，获取角色</button></div>`,'role-editor');
 }
 document.addEventListener('click',async event=>{const button=event.target.closest('button'),action=button?.dataset.action;if(!['focus-role-login','complete-role-login'].includes(action)||!rolePending)return;const pending=rolePending,version=roleModalVersion;button.disabled=true;try{const result=await roleApi(action==='focus-role-login'?'roles/login-focus':'roles/login-complete',{pendingId:pending.pendingId});if(version!==roleModalVersion)return;if(action==='complete-role-login'){rolePending=result;renderRoleChoice();}}catch(error){if(version===roleModalVersion){const node=document.querySelector('#role-error');if(node)node.textContent=error.message;}}finally{button.disabled=false;}});
 function renderRoleChoice(){
@@ -94,57 +95,88 @@ document.addEventListener('submit',async event=>{
 });
 document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!event.defaultPrevented)cancelRolePending();});
 
+function isRecoveryError(message){
+ return /CAPTCHA_AUTH|验证码|MIBAO_AUTH|OTP_AUTH|ACCOUNT_RESTRICTED|保护性冻结|账号冻结|帐号冻结|官方验证窗口|登录超时|登录已过期|登录状态已失效|新版官网登录|官方页面已跳转|登录跳转未完成|Unexpected authentication destination|登录跳转地址不受支持/.test(message||'');
+}
 const verificationChecks=new Map(),verificationCheckResults=new Map(),verificationResumes=new Map();
 function resumeVerifiedRoleTasks(roleId){
  if(verificationResumes.has(roleId))return verificationResumes.get(roleId);
  const ids=state.tasks.filter(task=>task.roleId===roleId&&task.enabled&&SearchParams.supportsCategory(task.category)&&!taskScheduler.isRunning(task.id)).map(task=>task.id);
- const work=Promise.all(ids.map(id=>taskScheduler.run(id,'automatic')));verificationResumes.set(roleId,work);
+ const work=Promise.all(ids.map(id=>{
+  const failed=Object.values(state.taskRuns?.[id]?.serverStates||{}).some(server=>server.status==='failed');
+  return taskScheduler.run(id,'automatic',{retryFailed:failed});
+ }));verificationResumes.set(roleId,work);
  return work.finally(()=>{if(verificationResumes.get(roleId)===work)verificationResumes.delete(roleId);});
 }
 async function checkTaskVerification(task,{quiet=false}={}){
  if(!task||!availableRoles.some(role=>role.id===task.roleId))return {available:false};
  if(verificationChecks.has(task.roleId))return verificationChecks.get(task.roleId);
- const current=verificationCheckResults.get(task.roleId);if(current&&Date.now()-current.at<30000)return current;
+ const current=verificationCheckResults.get(task.roleId);
+ if(current&&Date.now()-current.at<30000){
+  if(!quiet&&!current.available)toast((current.message||'上次检查未通过')+'，'+Math.ceil((current.at+30000-Date.now())/1000)+'秒后可重新检查');
+  return current;
+ }
  const pending=(async()=>{try{
   const result=await roleApi('verification/check',{task:JSON.parse(JSON.stringify(task))});
   if(!state.tasks.some(value=>value.id===task.id&&value.roleId===task.roleId&&value.resultRevision===task.resultRevision))return {available:false};
   verificationCheckResults.set(task.roleId,{...result,at:Date.now()});
   if(result.available){
    if(result.role)availableRoles=availableRoles.map(role=>role.id===task.roleId?result.role:role);else availableRoles=availableRoles.map(role=>role.id===task.roleId?{...role,status:'ready',lastError:'',requestQueue:{...role.requestQueue,blocked:''}}:role);
-   const peers=state.tasks.filter(peer=>peer.roleId===task.roleId);for(const peer of peers)if(/CAPTCHA_AUTH|验证码|MIBAO_AUTH|OTP_AUTH|ACCOUNT_RESTRICTED|保护性冻结|账号冻结|帐号冻结|官方验证窗口/.test(peer.lastError||''))peer.lastError='';for(const peer of peers)taskScheduler.reset(peer);persist();if(!quiet)toast('实际请求已恢复，无需验证码');
-  }else if(result.requiresAccountSecurity){
+   const peers=state.tasks.filter(peer=>peer.roleId===task.roleId);for(const peer of peers)if(isRecoveryError(peer.lastError))peer.lastError='';for(const peer of peers)taskScheduler.reset(peer);persist();if(!quiet)toast('实际请求已恢复，无需验证码');
+  }else if(result.requiresAccountSecurity||result.requiresLogin){
    availableRoles=availableRoles.map(role=>role.id===task.roleId?{...role,requestQueue:{...role.requestQueue,blocked:result.message}}:role);
    for(const peer of state.tasks.filter(peer=>peer.roleId===task.roleId)){peer.lastError=result.message;peer.nextRunAt=null;}persist();if(!quiet)toast(result.message);
   }else if(result.requiresVerification){
    const message=result.message||'官网要求验证码，请在本地完成官方安全验证';availableRoles=availableRoles.map(role=>role.id===task.roleId?{...role,requestQueue:{...role.requestQueue,blocked:message}}:role);for(const peer of state.tasks.filter(peer=>peer.roleId===task.roleId)){peer.lastError=message;peer.nextRunAt=null;}persist();if(!quiet)toast('官网仍要求验证码，请点击“在本地完成验证”');
   }else if(!quiet)toast(result.message||'暂时无法确认，请稍后再试');
   return result;
- }catch(error){if(!quiet)toast(error.message);return {available:false,message:error.message};}finally{verificationChecks.delete(task.roleId);render();}})();verificationChecks.set(task.roleId,pending);render();return pending;
+ }catch(error){const result={available:false,message:error.message,at:Date.now()};verificationCheckResults.set(task.roleId,result);if(!quiet)toast(error.message);return result;}finally{verificationChecks.delete(task.roleId);render();}})();verificationChecks.set(task.roleId,pending);render();return pending;
 }
 async function checkSavedVerificationStates(){
- const checked=new Set();for(const task of state.tasks){if(/ACCOUNT_RESTRICTED|保护性冻结|账号冻结|帐号冻结/.test(roleRecoveryMessage(task.roleId)))continue;if(!(taskNeedsVerification(task)||taskNeedsAccountSecurity(task))||checked.has(task.roleId))continue;checked.add(task.roleId);await checkTaskVerification(task,{quiet:true});}
+ const checked=new Set();
+ for(const task of state.tasks){
+  const role=availableRoles.find(value=>value.id===task.roleId);
+  if(!role||checked.has(task.roleId)||!(taskNeedsVerification(task)||taskNeedsAccountSecurity(task)))continue;
+  if(/ACCOUNT_RESTRICTED|保护性冻结|账号冻结|帐号冻结/.test(roleRecoveryMessage(task.roleId)))continue;
+  if(window.desktopVerification&&(!task.enabled||role.status!=='ready'||role.requestQueue?.blocked||taskNeedsAccountSecurity(task)))continue;
+  checked.add(task.roleId);await checkTaskVerification(task,{quiet:true});
+ }
 }
 function roleRecoveryMessage(roleId){
  const role=availableRoles.find(role=>role.id===roleId);
- return [...new Set([role?.requestQueue?.blocked,role?.lastError,...state.tasks.filter(peer=>peer.roleId===roleId).map(peer=>peer.lastError)].filter(message=>message&&(!/ERR_ABORTED|OFFICIAL_NAVIGATION_ABORTED/.test(message)||/MIBAO_AUTH|OTP_AUTH|CAPTCHA_AUTH|ACCOUNT_RESTRICTED|保护性冻结/.test(message))))].join(' ');
+ const blocked=role?.requestQueue?.blocked||'',roleError=role?.lastError||'';
+ const saved=state.tasks.filter(t=>t.roleId===roleId).map(t=>t.lastError||'');
+ const frozen=[roleError,blocked,...saved].find(m=>/ACCOUNT_RESTRICTED|保护性冻结|账号冻结|帐号冻结/.test(m));
+ if(frozen)return frozen;
+ if(role?.status==='failed'&&/新版官网登录|Unexpected authentication destination|登录跳转地址不受支持/.test(roleError))return '登录跳转未完成，请在官方窗口登录并选择绑定角色';
+ if(role?.status==='failed'&&roleError)return roleError;
+ const relevant=m=>m&&(!/ERR_ABORTED|OFFICIAL_NAVIGATION_ABORTED/.test(m)||/MIBAO_AUTH|OTP_AUTH|CAPTCHA_AUTH/.test(m));
+ if(relevant(blocked)||relevant(roleError))return relevant(blocked)?blocked:roleError;
+ return [...new Set(saved.filter(relevant))].join(' ');
+
 }
 function taskNeedsAccountSecurity(task){return /MIBAO_AUTH|OTP_AUTH|ACCOUNT_RESTRICTED|保护性冻结|账号冻结|帐号冻结/.test(roleRecoveryMessage(task.roleId));}
-function taskNeedsVerification(task){if(taskNeedsAccountSecurity(task))return false;return /CAPTCHA_AUTH|验证码|官方验证窗口|安全验证|登录超时|登录已过期|登录状态已失效|官方页面已跳转/.test(roleRecoveryMessage(task.roleId));}
+function taskNeedsVerification(task){if(taskNeedsAccountSecurity(task))return false;return /CAPTCHA_AUTH|验证码|官方验证窗口|安全验证|登录超时|登录已过期|登录状态已失效|新版官网登录|官方页面已跳转|登录跳转未完成/.test(roleRecoveryMessage(task.roleId));}
 function taskVerificationUrl(task){
- const url=new URL(['角色','召唤兽装备','灵饰','上古玉魄'].includes(task.category)?'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py':'https://xyq.cbg.163.com/cgi-bin/equipquery.py');
- url.searchParams.set('act',task.category==='上古玉魄'?'show_overall_search_yupo':task.category==='灵饰'?'show_overall_search_lingshi':task.category==='召唤兽装备'?'show_pet_equip_search_form':task.category==='角色'?'show_search_role_form':task.category==='召唤兽'?'show_overall_search_pet':'show_overall_search_equip');
- return url.href;
+ return SearchParams.officialSearchPage(task.category);
 }
 function taskVerificationNotice(task){
+ const lastCheck=verificationCheckResults.get(task.roleId);
+ const checkError=lastCheck&&!lastCheck.available&&!lastCheck.requiresAccountSecurity&&!lastCheck.requiresVerification&&lastCheck.message?`<p>最近检查：${esc(lastCheck.message)}</p>`:'';
+ const flow=desktopVerificationFlow?.roleId===task.roleId?desktopVerificationFlow:null;
+ if(flow){
+  return `<div class="task-verification" role="status"><p>${flow.busy?'正在处理验证…':'按官网提示操作，完成后点击“验证完成”。'}</p><div class="task-verification-actions"><button class="button secondary" data-action="focus-official-verification" ${flow.busy?'disabled':''}>打开验证窗口</button><button class="button primary" data-action="finish-official-verification" ${flow.busy?'disabled':''}>验证完成</button></div></div>`;
+ }
  if(taskNeedsAccountSecurity(task)){
   const message=roleRecoveryMessage(task.roleId),frozen=/ACCOUNT_RESTRICTED|保护性冻结|账号冻结|帐号冻结/.test(message);
   const pending=verificationChecks.has(task.roleId)||roleOperations.has(task.roleId);
-  return `<div class="task-verification" role="alert"><div><strong>${frozen?'官网已限制该账号':'需要处理账号安全状态'}</strong><p>${esc(message)}</p><p>${frozen?'保护性冻结需要按官网提示处理；程序不会自动重试该账号。':'请在当前会话的官方窗口完成验证。'}建议先使用手机藏宝阁登录对应账号处理，再点击“验证完成”检查。</p></div><div class="task-verification-actions"><button type="button" class="button primary" data-manual-verify-task="${esc(task.id)}" ${pending?'disabled':''}>打开验证窗口</button><button type="button" class="button secondary" data-check-verification="${esc(task.id)}" ${pending?'disabled':''}>验证完成</button></div></div>`;
+  return `<div class="task-verification" role="alert"><div><strong>${frozen?'官网已限制该账号':'需要处理账号安全状态'}</strong><p>${esc(message)}</p><p>${frozen?'保护性冻结需要按官网提示处理；程序不会自动重试该账号。':'请在当前会话的官方窗口完成验证。'}建议先使用手机藏宝阁登录对应账号处理，再点击“验证完成”检查。</p>${checkError}</div><div class="task-verification-actions"><button type="button" class="button primary" data-manual-verify-task="${esc(task.id)}" ${pending?'disabled':''}>打开验证窗口</button><button type="button" class="button secondary" data-check-verification="${esc(task.id)}" ${pending?'disabled':''}>验证完成</button></div></div>`;
  }
 
  if(!taskNeedsVerification(task))return '';
+ const needsLogin=/登录状态已失效|登录跳转未完成|登录超时|登录已过期/.test(roleRecoveryMessage(task.roleId));
  const checking=verificationChecks.has(task.roleId);const pending=checking||roleOperations.has(task.roleId)||state.tasks.some(peer=>peer.roleId===task.roleId&&taskScheduler.isRunning(peer.id));
- return `<div class="task-verification" role="alert"><div><strong>${checking?'正在检查实际请求':'上次搜索需要验证'}</strong><p>${checking?'正在请求一页确认是否仍需验证。':'建议先使用手机藏宝阁登录对应账号完成验证，再点击“验证完成”检查当前会话。'}</p></div><div class="task-verification-actions"><button type="button" class="button secondary" data-check-verification="${esc(task.id)}" ${pending?'disabled':''}>${checking?'检查中…':'验证完成'}</button><button type="button" class="button primary" data-manual-verify-task="${esc(task.id)}" ${pending?'disabled':''}>${roleOperations.has(task.roleId)?'验证中…':'打开验证窗口'}</button></div></div>`;
+ return `<div class="task-verification" role="alert"><div><strong>${checking?'正在检查实际请求':needsLogin?'当前角色需要登录':'上次搜索需要验证'}</strong><p>${checking?'正在请求一页确认是否仍需验证。':needsLogin?'请在官方窗口登录并选择任务绑定的角色。':'建议先使用手机藏宝阁登录对应账号完成验证，再点击“验证完成”检查当前会话。'}</p>${checkError}</div><div class="task-verification-actions"><button type="button" class="button secondary" data-check-verification="${esc(task.id)}" ${pending?'disabled':''}>${checking?'检查中…':'验证完成'}</button><button type="button" class="button primary" data-manual-verify-task="${esc(task.id)}" ${pending?'disabled':''}>${roleOperations.has(task.roleId)?'验证中…':'打开验证窗口'}</button></div></div>`;
 }
 // A successfully loaded detail confirms that this role can currently read the official site.
 function clearVerificationAfterDetail(roleId){
@@ -162,8 +194,9 @@ function clearVerificationAfterDetail(roleId){
 let manualVerification=null;
 async function openManualVerification(taskId,roleId){
  const task=state.tasks.find(task=>task.id===taskId);roleId=task?.roleId||roleId;
- if(!roleId||roleOperations.has(roleId))return;
+ if(!roleId)return;
  if(window.desktopVerification)return openDesktopVerification(taskId,roleId);
+ if(roleOperations.has(roleId))return;
  if(state.tasks.some(peer=>peer.roleId===roleId&&taskScheduler.isRunning(peer.id))){toast('请等待该角色当前请求结束');return;}
  const popup=window.open('about:blank#cbg-human-verification','cbg-human-verification','width=440,height=560');
  if(!popup){toast('浏览器阻止了验证窗口，请允许本地应用打开弹窗后重试');return;}
@@ -203,7 +236,7 @@ async function handleManualVerificationMessage(event){
   const result=await roleApi('verification/submit',{id:flow.id,validate:data.value});
   if(manualVerification!==flow)return;
   availableRoles=availableRoles.map(role=>role.id===flow.roleId?result.role:role);
-  for(const peer of state.tasks.filter(task=>task.roleId===flow.roleId)){if(/CAPTCHA_AUTH|验证码|MIBAO_AUTH|OTP_AUTH|ACCOUNT_RESTRICTED|保护性冻结|账号冻结|帐号冻结|官方验证窗口/.test(peer.lastError||''))peer.lastError='';taskScheduler.reset(peer);}
+  for(const peer of state.tasks.filter(task=>task.roleId===flow.roleId)){if(isRecoveryError(peer.lastError))peer.lastError='';taskScheduler.reset(peer);}
   event.source.postMessage({nonce:flow.nonce,type:'success'},'*');
   flow.popup?.close();clearTimeout(flow.loadTimer);
   manualVerification=null;roleOperations.delete(flow.roleId);closeModal();
@@ -216,7 +249,7 @@ async function handleManualVerificationMessage(event){
 window.addEventListener('message',event=>{void handleManualVerificationMessage(event);});
 document.addEventListener('click',event=>{const button=event.target.closest('button');if(button?.dataset.action==='finish-manual-verification')void finishManualVerification();if(button?.dataset.action==='open-verification-window'&&manualVerification){if(manualVerification.popup&&!manualVerification.popup.closed)manualVerification.popup.focus();else manualVerification.popup=window.open(manualVerification.widgetUrl,'cbg-human-verification','width=440,height=560');if(!manualVerification.popup)toast('浏览器阻止了验证窗口，请允许本地应用打开弹窗');}if(button?.dataset.manualVerifyTask)void openManualVerification(button.dataset.manualVerifyTask);if(button?.dataset.manualVerifyRole)void openManualVerification(null,button.dataset.manualVerifyRole);});
 
-document.addEventListener('click',event=>{const id=event.target.closest('button')?.dataset.checkVerification;if(!id)return;const task=state.tasks.find(task=>task.id===id);if(task)void checkTaskVerification(task).then(result=>{if(result.available)void resumeVerifiedRoleTasks(task.roleId);});});
+document.addEventListener('click',event=>{const id=event.target.closest('button')?.dataset.checkVerification;if(!id)return;const task=state.tasks.find(task=>task.id===id);if(task&&window.desktopVerification){void finishDesktopVerification({roleId:task.roleId});return;}if(task)void checkTaskVerification(task).then(result=>{if(result.available)void resumeVerifiedRoleTasks(task.roleId);});});
 
 async function refreshTaskVerification(task){
  if(!task||roleOperations.has(task.roleId)||verificationChecks.has(task.roleId))return;
@@ -230,7 +263,7 @@ async function refreshTaskVerification(task){
 }
 document.addEventListener('click',event=>{const id=event.target.closest('button')?.dataset.refreshVerification;if(id)void refreshTaskVerification(state.tasks.find(task=>task.id===id));});
 
-let desktopVerificationFlow=null;
+
 function desktopVerificationStatus(page){
  if(page?.state==='error')return '官网验证页加载失败'+(page.code?'（'+page.code+'）':'')+'，尚未进入验证。建议先用手机藏宝阁登录对应账号完成验证，再打开验证窗口重试。';
  if(page?.state==='login')return '官网提示登录已过期，请在此窗口中重新登录后，再尝试原任务请求。';
@@ -242,27 +275,44 @@ async function navigateDesktopVerification(entry){
  try{const result=await window.desktopVerification.open({roleId:flow.roleId,retry:entry!=='focus',entry:['search','login'].includes(entry)?entry:undefined});if(status)status.textContent=desktopVerificationStatus(result?.page);}catch(error){if(status)status.textContent=error.message;}finally{flow.busy=false;}
 }
 async function openDesktopVerification(taskId,roleId){
+ if(desktopVerificationFlow){if(desktopVerificationFlow.roleId===roleId)await navigateDesktopVerification('focus');else toast('请先完成当前角色的验证');return;}
+ if(roleOperations.has(roleId))return;
  if(state.tasks.some(peer=>peer.roleId===roleId&&taskScheduler.isRunning(peer.id))){toast('请等待该角色当前请求结束');return;}
  roleOperations.add(roleId);render();
  try{
   const task=state.tasks.find(task=>task.id===taskId)||state.tasks.find(task=>task.roleId===roleId);
-  const role=availableRoles.find(role=>role.id===roleId),message=roleRecoveryMessage(roleId),account=task?taskNeedsAccountSecurity(task):/MIBAO_AUTH|OTP_AUTH|ACCOUNT_RESTRICTED|保护性冻结|账号冻结|帐号冻结/.test(message),login=!/ACCOUNT_RESTRICTED|保护性冻结|账号冻结|帐号冻结/.test(message)&&(role?.status==='failed'||/登录超时|登录已过期|登录状态已失效|官方页面已跳转/.test(message));
-  const opened=await window.desktopVerification.open({roleId,kind:login?'login':account?'account':'captcha',url:task?taskVerificationUrl(task):undefined});
+  const role=availableRoles.find(role=>role.id===roleId),message=roleRecoveryMessage(roleId),account=task?taskNeedsAccountSecurity(task):/MIBAO_AUTH|OTP_AUTH|ACCOUNT_RESTRICTED|保护性冻结|账号冻结|帐号冻结/.test(message),login=!/ACCOUNT_RESTRICTED|保护性冻结|账号冻结|帐号冻结/.test(message)&&(role?.status==='failed'||/登录超时|登录已过期|登录状态已失效|新版官网登录|官方页面已跳转/.test(message));
+  const opened=await window.desktopVerification.open({roleId,kind:login?'login':account?'account':'captcha',task:task?JSON.parse(JSON.stringify(task)):undefined,url:task?taskVerificationUrl(task):undefined});
   desktopVerificationFlow={roleId,taskId:task?.id,busy:false};availableRoles=availableRoles.map(role=>role.id===roleId?{...role,requestQueue:{...role.requestQueue,blocked:'官方验证窗口已打开，等待手动验证'}}:role);render();
-  openModal(`<div class="modal-head"><h2 id="dialog-title">在当前角色会话中完成验证</h2><button class="icon-button" data-action="close" aria-label="关闭">${icon('close')}</button></div><p>已在独立窗口打开官方页面，沿用此角色的任务会话。请在窗口内完成将军令或滑块验证；如先显示搜索页，请点击官方搜索触发验证。</p><p>建议先使用手机藏宝阁登录对应账号完成验证，再点击“验证完成”检查当前会话。请求恢复后，同账号所有已开启任务会立即搜索一次。</p><p id="desktop-verification-status" role="status">${esc(desktopVerificationStatus(opened?.page))}</p><div class="modal-actions"><button class="button secondary" data-action="focus-official-verification">打开验证窗口</button><button class="button primary" data-action="finish-official-verification">验证完成</button></div>`,'human-verification-modal');
+  openModal(`<div class="modal-head"><h2 id="dialog-title">在当前角色会话中完成验证</h2><button class="icon-button" data-action="close" aria-label="关闭">${icon('close')}</button></div><p>已在独立窗口打开官方页面，沿用此角色的任务会话。${login?'请登录并选择「'+esc(roleLabel(roleId))+'」。':'请按官网提示完成安全验证。'}</p><p>如官网要求验证，建议先用手机藏宝阁登录对应账号处理。${role?.collectionOnly?'完成后点击“验证完成”，再重试收藏。':'按官网提示操作后，点击“验证完成”，工具会确认任务能否搜索。'}</p><p id="desktop-verification-status" role="status">${esc(desktopVerificationStatus(opened?.page))}</p><div class="modal-actions"><button class="button secondary" data-action="focus-official-verification">打开验证窗口</button><button class="button primary" data-action="finish-official-verification">验证完成</button></div>`,'human-verification-modal');
  }catch(error){roleOperations.delete(roleId);toast(error.message);render();}
 }
-async function finishDesktopVerification({closed=false,error=''}={}){
- const flow=desktopVerificationFlow;if(!flow||flow.busy)return;flow.busy=true;
- const status=document.querySelector('#desktop-verification-status');if(status)status.textContent='正在同步会话并检查实际请求…';
+async function finishDesktopVerification({closed=false,error='',roleId,verifiedSearch=false,message=''}={}){
+ if(closed&&desktopVerificationFlow?.roleId!==roleId)return;
+ const flow=desktopVerificationFlow||{roleId};
+ if(!flow.roleId||flow.busy)return;
+ flow.busy=true;
+ const status=document.querySelector('#desktop-verification-status');
+ if(status&&!closed)status.textContent='正在确认官网搜索状态…';
  try{
   if(error)throw Error(error);
-  if(!closed)await window.desktopVerification.finish({roleId:flow.roleId});
+  const result=closed?{verifiedSearch,message}:await window.desktopVerification.finish({roleId:flow.roleId});
+  if(result?.pending){if(status)status.textContent=result.message;toast(result.message);return;}
   desktopVerificationFlow=null;roleOperations.delete(flow.roleId);closeModal();verificationCheckResults.delete(flow.roleId);
-  const task=state.tasks.find(task=>task.id===flow.taskId)||state.tasks.find(task=>task.roleId===flow.roleId&&task.enabled)||state.tasks.find(task=>task.roleId===flow.roleId);
-  if(task){const result=await checkTaskVerification(task);if(result.available)await resumeVerifiedRoleTasks(task.roleId);}else toast(availableRoles.find(role=>role.id===flow.roleId)?.collectionOnly?'会话已同步，请再次收藏确认验证状态':'会话已同步，请通过任务请求确认验证状态');
- }catch(error){toast(error.message);desktopVerificationFlow=null;roleOperations.delete(flow.roleId);closeModal();}
- finally{await loadRoles();}
+  if(result?.verifiedSearch){
+   await loadRoles();
+   const peers=state.tasks.filter(task=>task.roleId===flow.roleId);
+   for(const peer of peers)if(isRecoveryError(peer.lastError))peer.lastError='';
+   for(const peer of peers)taskScheduler.reset(peer);
+   persist();toast('官网搜索已恢复，正在补搜受影响的任务');
+   const task=state.tasks.find(peer=>peer.id===flow.taskId&&peer.roleId===flow.roleId);
+   const retryPaused=task&&!task.enabled&&Object.values(state.taskRuns?.[task.id]?.serverStates||{}).some(server=>server.status==='failed');
+   const resumed=Promise.all([resumeVerifiedRoleTasks(flow.roleId),retryPaused?taskScheduler.run(task.id,'manual',{retryFailed:true}):null]);
+   if(peers.length&&typeof loadMaterialPrices==='function')void loadMaterialPrices(undefined,undefined,{boundRolesOnly:true,roleId:flow.roleId}).catch(()=>{});
+   await resumed;
+  }else toast(result?.message||(availableRoles.find(r=>r.id===flow.roleId)?.collectionOnly?'会话已同步，请再次收藏':'请在官方窗口完成登录或验证后重试'));
+ }catch(e){desktopVerificationFlow=null;roleOperations.delete(flow.roleId);closeModal();toast(e.message);}
+ finally{flow.busy=false;await loadRoles();}
 }
-window.desktopVerification?.onClosed(value=>{if(desktopVerificationFlow?.roleId===value.roleId)void finishDesktopVerification({closed:true,error:value.error});});
+window.desktopVerification?.onClosed(value=>{if(desktopVerificationFlow?.roleId===value.roleId)void finishDesktopVerification({...value,closed:true});});
 document.addEventListener('click',event=>{const action=event.target.closest('button')?.dataset.action;if(action==='finish-official-verification')void finishDesktopVerification();if(action==='focus-official-verification')void navigateDesktopVerification('focus');if(action==='retry-official-verification')void navigateDesktopVerification('account');if(action==='search-official-verification')void navigateDesktopVerification('search');if(action==='login-official-verification')void navigateDesktopVerification('login');});

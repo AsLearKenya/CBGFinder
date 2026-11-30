@@ -240,6 +240,7 @@ function returnTaskFromRole(roleId){
  renderTaskEditor();
 }
 async function finishSavedRole(result,version){
+ if(result.role?.id)verificationCheckResults.delete(result.role.id);
  const updateMaterials=()=>{if(!result.role?.collectionOnly&&typeof loadMaterialPrices==='function')void loadMaterialPrices().catch(()=>{});};
  if(version!==roleModalVersion){await loadRoles();updateMaterials();return;}
  rolePending=null;await loadRoles();updateMaterials();if(version!==roleModalVersion)return;

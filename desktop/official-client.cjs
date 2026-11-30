@@ -2,6 +2,7 @@
 const crypto=require('node:crypto');
 const {inferredAccountSecurity}=require('../auth/account-security.cjs');
 const {allowedUrl,seedCookie,savedCookies}=require('./verification-session.cjs');
+const {LINGSHI_SEARCH_PAGE}=require('../search-params.js');
 const DEFAULT_PAGE='https://xyq.cbg.163.com/cgi-bin/equipquery.py?act=show_overall_search_equip';
 // Electron includes the localized app name in HTTP User-Agent. Keep the native
 // browser/version tokens but use an ASCII app product token accepted by HTTP servers.
@@ -11,26 +12,52 @@ function pageFor(url,referer){
  // The legacy recommendation landing page redirects to the new SPA. Collection
  // still uses the legacy JSON endpoint, so prepare a stable same-origin document.
  if(target.pathname==='/cgi-bin/userinfo.py'&&['ajax_add_collect','ajax_del_collect'].includes(target.searchParams.get('act')))return DEFAULT_PAGE;
- const pages={overall_search_pet:'https://xyq.cbg.163.com/cgi-bin/equipquery.py?act=show_overall_search_pet',overall_search_equip:DEFAULT_PAGE,overall_search_lingshi:'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_overall_search_lingshi',yupo_search:'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_overall_search_yupo',overall_search_pet_equip:'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_pet_equip_search_form',overall_search_role:'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_search_role_form'};
+ const pages={overall_search_pet:'https://xyq.cbg.163.com/cgi-bin/equipquery.py?act=show_overall_search_pet',overall_search_equip:DEFAULT_PAGE,overall_search_lingshi:LINGSHI_SEARCH_PAGE,yupo_search:'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_overall_search_yupo',overall_search_pet_equip:'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_pet_equip_search_form',overall_search_role:'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_search_role_form'};
  if(pages[type])return pages[type];
  // Material landing pages can redirect to the new SPA, which has no legacy JSONP adapter.
  if(['search_stone','search_material','search_jl_stone'].includes(type))return DEFAULT_PAGE;
  try{const candidate=new URL(referer);if(candidate.origin==='https://xyq.cbg.163.com'&&['/cgi-bin/equipquery.py','/cgi-bin/xyq_overall_search.py','/cgi-bin/query.py'].includes(candidate.pathname))return candidate.href;}catch{}
  return DEFAULT_PAGE;
 }
-function validateTarget(value,method){const u=new URL(value);if(u.origin!=='https://xyq.cbg.163.com'||u.username||u.password||!['/cgi-bin/recommend.py','/equip','/cgi-bin/userinfo.py','/cgi-bin/login.py'].includes(u.pathname)||!['GET','POST'].includes(method))throw Error('官方请求地址无效');return u;}
+function usesJsonp(url,method){
+ const u=new URL(url);
+ return method==='GET'&&u.pathname==='/cgi-bin/recommend.py'&&u.searchParams.get('search_type')!=='overall_search_lingshi';
+}
+function validateTarget(value,method){
+ const url=new URL(value);
+ if(url.origin!=='https://xyq.cbg.163.com'||url.username||url.password||!['GET','POST'].includes(method))throw Error('官方请求地址无效');
+ if(url.pathname==='/cgi/api/get_equip_detail'){
+  const {detailUrl}=require('../item-detail.js'),server=url.searchParams.get('serverid'),eid=url.searchParams.get('eid');
+  if(method!=='GET'||url.href!==detailUrl(server,eid))throw Error('官方请求地址无效');
+ }else if(['/cgi/api/add_collect','/cgi/api/delete_collect'].includes(url.pathname)){
+  if(method!=='POST'||url.search!=='?client_type=web&nweb=1')throw Error('官方收藏地址无效');
+ }else if(!['/cgi-bin/recommend.py','/equip','/cgi-bin/userinfo.py','/cgi-bin/login.py'].includes(url.pathname))throw Error('官方请求地址无效');
+ return url;
+}
 function responseKey(value){const u=new URL(value);u.searchParams.delete('callback');u.searchParams.delete('_');u.searchParams.sort();return u.href;}
 function pageStateScript(){return `(()=>{
  const text=document.body?.innerText||'';
  const restriction=text.match(/(?:账号|帐号|账户)(?:数据)?异常[，,：: 　]*(?:已)?(?:被)?(?:保护性)?冻结(?:至[ 　]*[0-9年月日./-]+)?|(?:账号|帐号|账户)(?:已被?|被|保护性|(?=冻结至))(?:保护性)?冻结(?:至[ 　]*[0-9年月日./-]+)?/)?.[0]||'';
  return {restriction,ready:typeof Request!=='undefined'&&typeof Request.JSONP==='function',security:text.match(/MIBAO_AUTH|OTP_AUTH|CAPTCHA_AUTH/)?.[0]||'',login:/请先登录|登录状态已失效|登录已过期/.test(text),captcha:/请输入验证码|人机验证/.test(text),busy:/系统繁忙|系统忙|稍候再试/.test(text),errorCode:text.match(/\\be(?:b)?[-_][a-z0-9_-]*\\d+\\b/i)?.[0]||''};
 })()`;}
+// Classify only the document that actually committed. A switch to another
+// official origin can also be a normal redirect to the new marketplace.
+function checkPageAccess(location,state){
+ const account=location.pathname==='/cgi-bin/login.py'&&location.searchParams.get('act')==='show_mbauth';
+ const loginPage=location.pathname==='/cgi-bin/show_login.py'||(location.origin==='https://xyq-web.cbg.163.com'&&location.pathname==='/web/show_login');
+ const login=loginPage||state?.login;
+ const code=state?.security||(account?'MIBAO_AUTH':state?.captcha?'CAPTCHA_AUTH':login?'LOGIN_TIMEOUT':'');
+ if(code){
+  const msg=code==='LOGIN_TIMEOUT'?'登录状态已失效':code==='CAPTCHA_AUTH'?'官网需要验证码':'官网需要账号安全验证';
+  throw Object.assign(Error(msg),{officialResponse:{status:0,status_code:code,msg},loginPageReason:code==='LOGIN_TIMEOUT'?(loginPage?'login-page':'page-text'):undefined});
+ }
+}
 function wait(ms,signal){return new Promise((resolve,reject)=>{signal?.throwIfAborted();let timer;const abort=()=>{clearTimeout(timer);reject(signal.reason||Error('请求已取消'));};timer=setTimeout(()=>{signal?.removeEventListener('abort',abort);resolve();},ms);signal?.addEventListener('abort',abort,{once:true});});}
 // Execute only a fixed transport adapter in a sandboxed official page. Credentials stay in Chromium.
 function requestScript(url,options,id){
  const method=options.method||'GET',u=validateTarget(url,method),headers=Object.fromEntries(Object.entries(options.headers||{}).filter(([key])=>['accept','content-type','x-requested-with','x-request'].includes(key.toLowerCase())));
  const params=Object.fromEntries(u.searchParams);delete params.callback;delete params._;
- const input={url:u.href,base:u.origin+u.pathname,params,method,headers,body:options.body,id,jsonp:u.pathname==='/cgi-bin/recommend.py'&&method==='GET'};
+ const input={url:u.href,base:u.origin+u.pathname,params,method,headers,body:options.body,id,search:u.pathname==='/cgi-bin/recommend.py',jsonp:usesJsonp(url,method)};
  return `(async function(input){
   window.__cbgOfficialRequests=window.__cbgOfficialRequests||new Map();
   if(input.jsonp){
@@ -44,17 +71,18 @@ function requestScript(url,options,id){
   const controller=new AbortController();window.__cbgOfficialRequests.set(input.id,()=>controller.abort());
   try{const response=await fetch(input.url,{method:input.method,headers:input.headers,body:input.body,credentials:'include',redirect:'manual',signal:controller.signal});
    const bytes=new Uint8Array(await response.arrayBuffer());if(bytes.length>3000000)throw Error('官网响应过大');
-   return {status:response.status||302,headers:Object.fromEntries(response.headers),bytes:Array.from(bytes)};
+   return {status:response.status||302,headers:Object.fromEntries(response.headers),...(input.search?{body:new TextDecoder().decode(bytes)}:{bytes:Array.from(bytes)})};
   }finally{window.__cbgOfficialRequests.delete(input.id);}
  })(${JSON.stringify(input)})`;
 }
 function createOfficialClient({BrowserWindow,session,roles,delay=wait,now=Date.now,pageLoadTimeoutMs=30000}){
  const workers=new Map();let disposed=false;
+ const partitionFor=roleId=>'persist:cbg-official-'+crypto.createHash('sha256').update(roleId).digest('hex');
  function workerFor(roleId){
   if(disposed)throw Error('官方请求通道已关闭');
   let worker=workers.get(roleId);
   if(!worker||worker.window.isDestroyed()){
-   const browserSession=session.fromPartition('cbg-official-'+crypto.randomUUID());
+   const browserSession=session.fromPartition(partitionFor(roleId));
    browserSession.setUserAgent(officialUserAgent(browserSession.getUserAgent()));
    browserSession.setPermissionRequestHandler((_w,_p,done)=>done(false));browserSession.on('will-download',event=>event.preventDefault());
    const window=new BrowserWindow({title:'官方安全验证 · 当前角色会话',width:1000,height:800,minWidth:520,minHeight:600,show:false,webPreferences:{session:browserSession,nodeIntegration:false,contextIsolation:true,sandbox:true,webSecurity:true,backgroundThrottling:false}});
@@ -82,14 +110,37 @@ function createOfficialClient({BrowserWindow,session,roles,delay=wait,now=Date.n
    if(signal){abort=()=>reject(signal.reason||Error('请求已取消'));signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();}
   })]);}catch(error){if(error.code==='ERR_ABORTED'||error.errno===-3||/ERR_ABORTED\s*\(-3\)/.test(error.message||''))throw Object.assign(Error('官方页面导航中断（ERR_ABORTED），请稍后重试；尚未确认需要安全验证'),{code:'OFFICIAL_NAVIGATION_ABORTED'});throw error;}finally{clearTimeout(timer);if(abort)signal.removeEventListener('abort',abort);}
  }
+ // On restart, preserve native attributes such as SameSite when the persisted
+ // jar agrees with the role vault. Restore session-only cookies from the vault.
+ function cookieKey(cookie){
+  return JSON.stringify([String(cookie.domain).replace(/^\./,''),cookie.path||'/',cookie.name,Boolean(cookie.hostOnly)]);
+ }
+ async function restoreCookies(worker,cookies){
+  const firstUse=worker.version===null&&!worker.invalidated;
+  const valid=cookies.filter(row=>seedCookie(row));
+  const native=firstUse?savedCookies(await worker.session.cookies.get({})):[];
+  const byKey=new Map(valid.map(row=>[cookieKey(row),row]));
+  const reusable=native.length>0&&native.every(row=>{
+   const saved=byKey.get(cookieKey(row));
+   if(!saved||saved.value!==row.value||!!saved.secure!==row.secure||!!saved.httpOnly!==row.httpOnly)return false;
+   if(saved.sameSite&&saved.sameSite!==row.sameSite)return false;
+   return Number.isFinite(saved.expires)?Number.isFinite(row.expires)&&Math.abs(saved.expires-row.expires)<=1:row.expires===null;
+  });
+  if(!reusable)await worker.session.clearStorageData(firstUse?{storages:['cookies']}:undefined);
+  const existing=new Set(reusable?native.map(cookieKey):[]);
+  for(const row of valid){
+   if(existing.has(cookieKey(row)))continue;
+   const cookie=seedCookie(row);
+   if(cookie)await worker.session.cookies.set(cookie);
+  }
+ }
  async function acquire(roleId,{signal}={}){
   const role=await roles.get(roleId),worker=workerFor(roleId),version=role.cookieVersion||0;
   if(worker.loading)await awaitNavigation({promise:worker.loading.promise.catch(()=>{})},signal);
   signal?.throwIfAborted();
   if(worker.version!==version){
-   await worker.session.clearStorageData();
-   for(const row of role.cookies){const cookie=seedCookie(row);if(cookie)await worker.session.cookies.set(cookie);}
-   worker.version=version;worker.page=null;worker.cooldown=null;
+   await restoreCookies(worker,role.cookies);
+   worker.version=version;worker.invalidated=false;worker.page=null;worker.cooldown=null;
   }
   return worker;
  }
@@ -100,7 +151,7 @@ function createOfficialClient({BrowserWindow,session,roles,delay=wait,now=Date.n
  }
  async function prepare(worker,page,signal,{jsonp=false}={}){
   signal?.throwIfAborted();
-  if(worker.page===page&&worker.window.webContents.getURL()===page){const state=await inspectPage(worker.window.webContents);if(!jsonp||state.ready)return;worker.page=null;}
+  if(worker.page===page&&worker.window.webContents.getURL()===page){const state=await inspectPage(worker.window.webContents);checkPageAccess(new URL(page),state);if(!jsonp||state.ready)return;worker.page=null;}
   let state;
   for(let attempt=0;attempt<2;attempt++){
    signal?.throwIfAborted();worker.page=null;
@@ -115,9 +166,8 @@ function createOfficialClient({BrowserWindow,session,roles,delay=wait,now=Date.n
      signal?.throwIfAborted();
      const current=worker.window.webContents,actual=current.getURL();let state;
      try{if(allowedUrl(actual))state=await inspectPage(current);}catch(inspectError){if(inspectError.officialResponse)throw inspectError;}
-     const location=actual?new URL(actual):null,account=location?.pathname==='/cgi-bin/login.py'&&location.searchParams.get('act')==='show_mbauth';
-     const code=state?.security||(account?'MIBAO_AUTH':state?.login?'LOGIN_TIMEOUT':state?.captcha?'CAPTCHA_AUTH':'');
-     if(code)throw Object.assign(Error('官方页面需要处理登录或安全验证'),{officialResponse:{status:0,status_code:code,msg:code==='LOGIN_TIMEOUT'?'登录状态已失效':code==='CAPTCHA_AUTH'?'官网需要验证码':'官网需要账号安全验证'}});
+     const location=allowedUrl(actual)?new URL(actual):null;
+     if(location&&state&&!current.isLoadingMainFrame?.())checkPageAccess(location,state);
      if(location?.origin==='https://xyq.cbg.163.com'&&state?.ready&&!current.isLoadingMainFrame?.()){recovered=true;break;}
      if(!current.isLoadingMainFrame?.())break;
      await delay(250,signal);
@@ -125,17 +175,21 @@ function createOfficialClient({BrowserWindow,session,roles,delay=wait,now=Date.n
     if(!recovered)throw error;
    }
    signal?.throwIfAborted();
-   const actual=worker.window.webContents.getURL();if(new URL(actual).origin!=='https://xyq.cbg.163.com')throw Object.assign(Error('官方页面已跳转，请在当前会话中处理登录状态'),{officialResponse:{status:0,status_code:'MIBAO_AUTH',msg:'官方页面已跳转，请在当前会话中完成登录或安全验证'}});
-   if(!jsonp){await inspectPage(worker.window.webContents);worker.page=actual===page?page:null;return;}
+   const actual=worker.window.webContents.getURL();
+   if(!allowedUrl(actual))throw Object.assign(Error('官方页面未能完成加载'),{code:'OFFICIAL_PAGE_UNAVAILABLE'});
+   const location=new URL(actual);
+   if(!jsonp||location.origin!=='https://xyq.cbg.163.com'){
+    checkPageAccess(location,await inspectPage(worker.window.webContents));
+    if(location.origin!=='https://xyq.cbg.163.com')throw Object.assign(Error('官网搜索入口跳转到 '+location.hostname+'，当前页面无法执行原搜索请求'),{code:'OFFICIAL_PAGE_UNAVAILABLE'});
+    if(!jsonp){worker.page=actual===page?page:null;return;}
+   }
    for(let poll=0;poll<9;poll++){
     signal?.throwIfAborted();state=await inspectPage(worker.window.webContents);
     if(state.ready||state.security||state.login||state.captcha||state.busy||state.errorCode||poll===8)break;
     await delay(250,signal);
    }
+   checkPageAccess(location,state);
    if(state.ready){worker.page=actual===page?page:null;return;}
-   const location=new URL(actual),account=location.pathname==='/cgi-bin/login.py'&&location.searchParams.get('act')==='show_mbauth';
-   const code=state.security||(account?'MIBAO_AUTH':state.login?'LOGIN_TIMEOUT':state.captcha?'CAPTCHA_AUTH':'');
-   if(code)throw Object.assign(Error('官方页面需要处理登录或安全验证'),{officialResponse:{status:0,status_code:code,msg:code==='LOGIN_TIMEOUT'?'登录状态已失效':code==='CAPTCHA_AUTH'?'官网需要验证码':'官网需要账号安全验证'}});
    if(attempt===0)await delay(1000,signal);
   }
 
@@ -143,13 +197,51 @@ function createOfficialClient({BrowserWindow,session,roles,delay=wait,now=Date.n
   throw Object.assign(Error(state.busy||state.errorCode?'官网搜索页面暂时繁忙'+(state.errorCode?'（'+state.errorCode+'）':'')+'，已重新加载一次；稍后可重试':'官方搜索页面的请求组件加载失败，已重新加载一次；请检查网络后重试'),{code:'OFFICIAL_PAGE_UNAVAILABLE'});
  }
  async function perform(roleId,url,options={}){
-  validateTarget(url,options.method||'GET');const {signal}=options;signal?.throwIfAborted();await roles.get(roleId);const worker=workerFor(roleId);
+  const target=validateTarget(url,options.method||'GET');const {signal}=options;signal?.throwIfAborted();await roles.get(roleId);const worker=workerFor(roleId);
   const operation=async()=>{
-   signal?.throwIfAborted();const current=await acquire(roleId,{signal}),search=new URL(url).pathname==='/cgi-bin/recommend.py';
+   signal?.throwIfAborted();const current=await acquire(roleId,{signal}),search=target.pathname==='/cgi-bin/recommend.py';
+   if(['/cgi/api/add_collect','/cgi/api/delete_collect'].includes(target.pathname)){
+    const {collectPath,collectFromPage}=require('./collection-page.cjs');
+    const item=options.collection;
+    if(!item||typeof item.collected!=='boolean'||collectPath(item.collected)!==target.pathname)throw Error('收藏参数无效');
+    const role=await roles.get(roleId);
+    current.page=null;
+    try{
+     const response=await collectFromPage(current,role,item,signal);
+     return Object.assign(response,{fromCollectionPage:true});
+    }finally{
+     if(roles.syncBrowserCookies&&!roles.verifying?.has(roleId))await roles.syncBrowserCookies(roleId,{version:current.version,cookies:savedCookies(await current.session.cookies.get({}))});
+    }
+   }
+   if(target.pathname==='/cgi/api/get_equip_detail'){
+    const {detailPage}=require('../item-detail.js');
+    const referrer=detailPage(target.searchParams.get('serverid'),target.searchParams.get('eid'));
+    try{
+     const response=await current.session.fetch(target.href,{method:'GET',credentials:'include',headers:{Accept:'application/json'},referrer,redirect:'manual',signal});
+     if(response.ok){
+      const body=await response.clone().json().catch(()=>null);
+      if(body?.status_code==='AUTO_LOGIN'||String(body?.status)==='8'){
+       current.page=null;
+       const result=await require('./detail-page.cjs').loadDetailFromPage(current.window.webContents,{serverId:target.searchParams.get('serverid'),eid:target.searchParams.get('eid')},signal);
+       return Object.assign(result,{fromDetailApi:true});
+      }
+     }
+     return Object.assign(response,{fromDetailApi:true});
+    }finally{
+     if(roles.syncBrowserCookies&&!roles.verifying?.has(roleId))await roles.syncBrowserCookies(roleId,{version:current.version,cookies:savedCookies(await current.session.cookies.get({}))});
+    }
+   }
+   if(options.taskPageSearch){
+    try{
+     const result=await require('./page-search.cjs').taskPageSearch(current.window.webContents,url,signal);
+     current.page=null;
+     return Object.assign(result,{fromTaskPage:true});
+    }finally{if(roles.syncBrowserCookies)await roles.syncBrowserCookies(roleId,{version:current.version,cookies:savedCookies(await current.session.cookies.get({}))});}
+   }
    if(search&&current.cooldown?.until>now())throw Object.assign(Error(current.cooldown.message+'；已暂停该角色搜索，请 '+Math.ceil((current.cooldown.until-now())/1000)+' 秒后重试'),{code:'OFFICIAL_TEMPORARILY_UNAVAILABLE',retryAfterSeconds:Math.ceil((current.cooldown.until-now())/1000)});
-   try{await prepare(current,pageFor(url,options.headers?.Referer),signal,{jsonp:new URL(url).pathname==='/cgi-bin/recommend.py'&&(options.method||'GET')==='GET'});}catch(error){current.page=null;if(error.code==='OFFICIAL_PAGE_UNAVAILABLE'){current.cooldown={until:now()+30000,message:error.message};error.retryAfterSeconds=30;}if(error.officialResponse&&!signal?.aborted){
+   try{await prepare(current,pageFor(url,options.headers?.Referer),signal,{jsonp:usesJsonp(url,options.method||'GET')});}catch(error){current.page=null;if(error.code==='OFFICIAL_PAGE_UNAVAILABLE'){current.cooldown={until:now()+30000,message:error.message};error.retryAfterSeconds=30;}if(error.officialResponse&&!signal?.aborted){
     if(error.officialResponse.status_code==='ACCOUNT_RESTRICTED')await roles.requireVerification?.(roleId,error.officialResponse.msg+' · ACCOUNT_RESTRICTED');
-    return new Response(JSON.stringify(error.officialResponse),{status:200,headers:{'content-type':'application/json; charset=UTF-8'}});
+    return Object.assign(Response.json(error.officialResponse),{loginPageReason:error.loginPageReason});
    }throw error;}
    signal?.throwIfAborted();
    const id=crypto.randomUUID(),startedAt=Date.now();current.httpStatuses.delete(responseKey(url));let abort;
@@ -170,6 +262,32 @@ function createOfficialClient({BrowserWindow,session,roles,delay=wait,now=Date.n
   };
   const result=worker.queue.then(operation,operation);worker.queue=result.catch(()=>{});return result;
  }
- return {acquire,fetch:perform,setInteractive(roleId,value){const worker=workers.get(roleId);if(worker){worker.interactive=value===true;if(!worker.interactive&&!worker.window.isDestroyed())worker.window.hide();}},adoptVersion(roleId,version){const worker=workers.get(roleId);if(worker){worker.version=version;worker.cooldown=null;worker.page=worker.window.webContents.getURL();}},invalidate(roleId){const worker=workers.get(roleId);if(worker){worker.version=null;worker.page=null;}},dispose(){disposed=true;for(const worker of workers.values()){worker.window.destroy();void worker.session.clearStorageData().catch(()=>{});}workers.clear();}};
+ async function remove(roleId){
+  const worker=workers.get(roleId);
+  if(worker){await worker.queue;worker.window.destroy();workers.delete(roleId);}
+  await (worker?.session||session.fromPartition(partitionFor(roleId))).clearStorageData();
+ }
+ return {
+  acquire,fetch:perform,remove,
+  setInteractive(roleId,value){
+   const worker=workers.get(roleId);
+   if(worker){worker.interactive=value===true;if(!worker.interactive&&!worker.window.isDestroyed())worker.window.hide();}
+  },
+  async adoptVersion(roleId,version){
+   const worker=workers.get(roleId);
+   if(!worker)return;
+   worker.version=version;worker.cooldown=null;worker.page=worker.window.webContents.getURL();
+   await worker.session.cookies.flushStore?.().catch(()=>{});
+  },
+  invalidate(roleId){
+   const worker=workers.get(roleId);
+   if(worker){worker.version=null;worker.invalidated=true;worker.page=null;}
+  },
+  dispose(){
+   disposed=true;
+   for(const worker of workers.values()){worker.window.destroy();worker.session.flushStorageData?.();}
+   workers.clear();
+  }
+ };
 }
 module.exports={createOfficialClient,pageFor,requestScript,validateTarget,pageStateScript,officialUserAgent};

@@ -25,7 +25,7 @@ async function start(){
  browserLogin=require('./browser-login.cjs').createBrowserLogin({BrowserWindow,session});
  const roleManager=new RoleManager({auth:browserLogin,directory:path.join(app.getPath('userData'),'roles')});
  officialClient=require('./official-client.cjs').createOfficialClient({BrowserWindow,session,roles:roleManager});
- server=createServer({roleManager,officialFetch:officialClient.fetch});
+ server=createServer({roleManager,officialFetch:officialClient.fetch,removeOfficialSession:officialClient.remove});
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(smoke?0:PORT,'127.0.0.1',resolve);});
  win=new BrowserWindow({title:'藏宝阁搜索',width:1280,height:900,minWidth:900,minHeight:650,show:false,backgroundColor:'#f5f7fa',icon:path.join(__dirname,'icon.png'),webPreferences:{preload:path.join(__dirname,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true,backgroundThrottling:false}});
  const origin=`http://127.0.0.1:${server.address().port}`;

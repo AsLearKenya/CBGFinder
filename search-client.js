@@ -73,7 +73,7 @@ async function runEquipmentOnce(id,source='manual',{retryFailed=false}={}){
  let fatalFailure=false,fatalFailureReason='';
  const serverGroups=new Map();plans.forEach((plan,index)=>{const key=plan.server.id||'*';if(!serverGroups.has(key))serverGroups.set(key,[]);serverGroups.get(key).push({plan,index});});
  for(const [key,group] of serverGroups){run.serverSnapshots[key]=(previous?.items||[]).filter(item=>(item.searchScope||item.serverId||'*')===key||key==='*');run.serverStates[key]={key,name:group[0].plan.server.names.join(' / '),status:'queued',pages:0,count:0,error:''};}
- if(retryFailed){for(const [key] of serverGroups)if(previous?.serverStates?.[key]?.status!=='failed'){serverGroups.delete(key);run.serverStates[key]={...previous?.serverStates?.[key],key,status:'completed'};}}
+ if(retryFailed){for(const [key] of serverGroups)if(previous?.serverStates?.[key]?.status!=='failed'){serverGroups.delete(key);run.serverStates[key]={...previous?.serverStates?.[key],key,status:previous?.serverStates?.[key]?.status||'completed'};}}
  refreshRunItems(run);renderBackground();
  async function searchServer(group){
   const scope=group[0].plan.server.id||'*',serverState=run.serverStates[scope];serverState.status='running';renderBackground();let requestCount=0;

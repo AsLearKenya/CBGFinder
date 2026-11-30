@@ -29,9 +29,9 @@ function loadMaterialStage(serverId,family,roleIds){
  if(page==='materials')render();else updateActivityStatus();
  return work;
 }
-async function loadMaterialPrices(task,signal,{boundRolesOnly=false}={}){
+async function loadMaterialPrices(task,signal,{boundRolesOnly=false,roleId}={}){
  const boundIds=new Set(state.tasks.map(t=>t.roleId));
- const eligibleRoles=boundRolesOnly?availableRoles.filter(role=>boundIds.has(role.id)):availableRoles;
+ const eligibleRoles=availableRoles.filter(role=>(!boundRolesOnly||boundIds.has(role.id))&&(!roleId||role.id===roleId));
  const servers=loggedMaterialServers(eligibleRoles);
  const buyer=task&&eligibleRoles.find(role=>role.id===task.roleId&&!role.collectionOnly);
  const ids=task?(buyer?.server?.id?[String(buyer.server.id)]:[]):servers.map(s=>s.id);
@@ -39,7 +39,7 @@ async function loadMaterialPrices(task,signal,{boundRolesOnly=false}={}){
  // The server also selects an account when several roles share a quote book.
  // Keep automatic requests within the task-bound accounts on that server.
  const allowedByServer=new Map();
- if(boundRolesOnly||task&&boundIds.has(task.roleId)){
+ if(boundRolesOnly||roleId||task&&boundIds.has(task.roleId)){
   for(const role of eligibleRoles){
    if(role.collectionOnly||!role.server?.id||!boundIds.has(role.id))continue;
    const id=String(role.server.id);

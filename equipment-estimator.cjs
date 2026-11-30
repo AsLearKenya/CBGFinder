@@ -14,14 +14,18 @@ function createEstimator({roles,gate,officialFetch,isCaptcha,isExpired,cacheDire
  async function save(){if(!file)return;const value=JSON.stringify({version:1,entries:[...fullCache].filter(([,entry],index,entries)=>now()-entry.at<THREE_HOURS||index>=entries.length-50)});const work=async()=>{await fs.mkdir(cacheDirectory,{recursive:true});const temp=file+'.tmp-'+crypto.randomUUID();try{await fs.writeFile(temp,value,{mode:0o600});await fs.rename(temp,file);}finally{await fs.rm(temp,{force:true});}};saveQueue=saveQueue.then(work,work);return saveQueue;}
  async function data(context,params){
   context.signal?.throwIfAborted();if(roles.get&&(await roles.get(context.task.roleId))?.collectionOnly)throw Error('仅用于收藏的角色不能搜索或估价');if(++context.requests>(context.materialPricing?800:180))throw Object.assign(Error('本组采样请求较多，已停止；请细化装备参数'),{valuationFatal:true});
-  const url=P.requestUrl({params:{...params,order_by:'price ASC'}});context.logs.push({url,at:now(),message:context.stage});context.onRequest?.(context.logs.at(-1));
+  const requestParams={...params,order_by:'price ASC'};
+  const url=P.requestUrl({params:requestParams});context.logs.push({url,at:now(),message:context.stage});context.onRequest?.(context.logs.at(-1));
   const send=async session=>gate.run(context.task.roleId,async()=>{
    if(session&&roles.cookieSnapshot)Object.assign(session,await roles.cookieSnapshot(context.task.roleId,url,{signal:context.signal}));
-   const response=await officialFetch(context.task.roleId,url,{method:'GET',headers:{Cookie:session?.cookie||await roles.cookie(context.task.roleId,url),Accept:'*/*',Referer:context.materialPricing?'https://xyq.cbg.163.com/cgi-bin/query.py?act='+params.search_type:context.task.category==='上古玉魄'?'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_overall_search_yupo':context.task.category==='召唤兽装备'?'https://xyq.cbg.163.com/cgi-bin/equipquery.py?act=show_overall_search_pet_equip':context.task.category==='灵饰'?'https://xyq.cbg.163.com/cgi-bin/xyq_overall_search.py?act=show_overall_search_lingshi':'https://xyq.cbg.163.com/cgi-bin/equipquery.py?act=show_overall_search_equip'},signal:context.signal});
+   const materialSearch=P.isMaterialSearchType(params.search_type);
+   const referer=materialSearch?require('./desktop/page-search.cjs').resultPage(url).href:P.marketFormUrl(params.search_type);
+   const response=await officialFetch(context.task.roleId,url,{taskPageSearch:true,method:'GET',headers:{Cookie:session?.cookie||await roles.cookie(context.task.roleId,url),Accept:'*/*',Referer:referer},signal:context.signal});
    let body=await response.text();const inferred=inferredAccountSecurity(body);if(inferred)body=JSON.stringify(inferred);if(body.length>3000000)throw Error('估价响应过大');
    if(response.status===429){const message='官网返回请求过于频繁，已暂停该角色的请求';gate.block(context.task.roleId,message);throw Error(message);}
    if(isCaptcha(body)){const message='官网要求验证码，已暂停该角色的请求，请在当前会话中完成安全验证';gate.block(context.task.roleId,message);throw Error(message);}
    if(/MIBAO_AUTH|OTP_AUTH|ACCOUNT_RESTRICTED/.test(body)){let message;try{R.parseResponse(body);}catch(error){message=error.message;}gate.block(context.task.roleId,message||'官网需要账号安全验证 · MIBAO_AUTH');throw Error(message||'官网需要账号安全验证 · MIBAO_AUTH');}
+   if(response.fromTaskPage&&isExpired(body,response.status)){const message='登录已过期，请在官方窗口重新登录';gate.block(context.task.roleId,message);throw Object.assign(Error(message),{valuationFatal:true});}
    return {body,status:response.status};
   },{signal:context.signal,taskId:context.task.requestPriority==='interactive'?undefined:context.task.id,priority:context.priority|| (context.task.requestPriority==='interactive'?10:0),priorityKey:context.priorityKey});
   const result=roles.request?(await roles.request(context.task.roleId,url,send,{signal:context.signal,taskId:context.task.id,isExpired:r=>isExpired(r.body,r.status)})).response:await send();
@@ -83,9 +87,21 @@ function createEstimator({roles,gate,officialFetch,isCaptcha,isExpired,cacheDire
     let rawRows;
     if(material.family==='jingpo'){
      const sharedKey=key+':'+day+':jingpo:'+grade;
-     if(!jingpoMarkets.has(sharedKey))jingpoMarkets.set(sharedKey,(async()=>{const rows=[],seen=new Set(),attrs=new Set();for(let page=1;page<=12;page++){const response=await data(pricing,{act:'recommd_by_role',page:String(page),count:'15',search_type:'search_jl_stone',server_id:key,equip_level:String(grade),view_loc:'search_cond'});const signature=JSON.stringify(response.equip_list.map(r=>r.eid||r.equipid));if(response.equip_list.length&&seen.has(signature))throw Error('精魄灵石报价分页重复');seen.add(signature);rows.push(...response.equip_list);for(const row of response.equip_list){const attr=PetValuation.stoneAttribute(row);if(attr)attrs.add(attr);}if(attrs.size===PetValuation.SPIRIT_ATTRS.length||P.nextPage(response,page)===null)break;}return rows;})().catch(error=>{jingpoMarkets.delete(sharedKey);throw error;}));
+     if(!jingpoMarkets.has(sharedKey))jingpoMarkets.set(sharedKey,(async()=>{const rows=[],seen=new Set(),attrs=new Set();for(let page=1;page<=12;page++){const response=await data(pricing,{act:'recommd_by_role',page:String(page),count:'15',search_type:'search_jl_stone',serverid:key,equip_level:String(grade)});const signature=JSON.stringify(response.equip_list.map(r=>r.eid||r.equipid));if(response.equip_list.length&&seen.has(signature))throw Error('精魄灵石报价分页重复');seen.add(signature);rows.push(...response.equip_list);for(const row of response.equip_list){const attr=PetValuation.stoneAttribute(row);if(attr)attrs.add(attr);}if(attrs.size===PetValuation.SPIRIT_ATTRS.length||P.nextPage(response,page)===null)break;}return rows;})().catch(error=>{jingpoMarkets.delete(sharedKey);throw error;}));
      rawRows=await jingpoMarkets.get(sharedKey);
-    }else{const response=await data(pricing,{act:'recommd_by_role',page:'1',count:'15',search_type:['clock','point'].includes(material.family)?'search_material':'search_stone',server_id:key,s_type:material.type,...(material.family!=='point'?{equip_level:String(grade)}:{}),...(['clock','point'].includes(material.family)?{skill_text:material.skill||material.name}:{}),...(material.family==='gem'?{hide_lingshi:'1'}:{}),view_loc:'search_cond'});rawRows=response.equip_list;}
+    }else{
+     const family=material.family;
+     const hasSkill=family==='clock'||family==='point';
+     const searchType=family==='dust'?'wuselingchen_search':hasSkill?'search_material':'search_stone';
+     const response=await data(pricing,{
+      act:'recommd_by_role',page:'1',count:'15',search_type:searchType,serverid:key,
+      ...(family==='dust'?{}:{s_type:material.type}),
+      ...(family==='point'?{}:{equip_level:String(grade)}),
+      ...(hasSkill?{skill_text:material.skill||material.name}:{}),
+      ...(family==='gem'?{hide_lingshi:'1'}:{})
+     });
+     rawRows=response.equip_list;
+    }
     const candidates=rawRows.filter(row=>(material.family==='point'||Number(row.equip_level??row.level)===grade)&&(material.types||[material.type]).includes(String(row.equip_type))&&(material.family!=='clock'||L.clockStone({},row.large_equip_desc)?.name===material.name)&&(material.family!=='jingpo'||PetValuation.stoneAttribute(row)===material.attr)&&(material.family!=='point'||PetValuation.canonical(row.skill_text||row.addon_status||'')===material.skill||PetValuation.canonical(row.large_equip_desc||'').includes(material.skill))&&String(row.serverid??row.server_id??key)===key&&Number(row.price)>0&&Number(row.equip_count??1)>0).map(row=>({row,priceCents:Math.round(Number(row.price)/Number(row.equip_count??1))})).filter(row=>Number.isSafeInteger(row.priceCents)&&row.priceCents>0).sort((a,b)=>a.priceCents-b.priceCents);
     if(candidates.length){const first=candidates[0];entry.quotes[material.id]??={};entry.quotes[material.id][grade]={grade,priceCents:first.priceCents,floorLimited:Number(first.row.price)===1000&&Number(first.row.equip_count??1)===1,serverId:key,at:now(),source:slim(R.normalize(first.row,{category:'装备'}))};if(!entry.server)entry.server=first.row.server_name||'';}
     else{entry.missing[material.id]??={};entry.missing[material.id][grade]='未查到'+key+'服'+grade+'级'+material.name+'报价';}

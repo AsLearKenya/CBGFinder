@@ -29,7 +29,7 @@ class RoleRequestGate {
  async probe(id, operation, {signal} = {}) {
   const p = this.pool(id);
   if (p.active || p.probing || this.queue.some(item => item.id === id)) throw Error('该角色正在请求，请稍候再检查');
-  if (p.blocked && !/CAPTCHA_AUTH|MIBAO_AUTH|OTP_AUTH|ACCOUNT_RESTRICTED|保护性冻结|账号冻结|帐号冻结|验证码|验证/.test(p.blocked)) throw Error(p.blocked);
+  if (p.blocked && !/CAPTCHA_AUTH|MIBAO_AUTH|OTP_AUTH|ACCOUNT_RESTRICTED|保护性冻结|账号冻结|帐号冻结|验证码|验证|登录状态已失效/.test(p.blocked)) throw Error(p.blocked);
   signal?.throwIfAborted();
   p.probing = true;
   try { return await this.enqueue(id, operation, {signal, priority: 10}); }
