@@ -2,6 +2,7 @@
 const crypto=require('node:crypto');
 const {inferredAccountSecurity}=require('../auth/account-security.cjs');
 const {allowedUrl,seedCookie,savedCookies}=require('./verification-session.cjs');
+const {isOfficialLoginPage}=require('./official-password-login.cjs');
 const {LINGSHI_SEARCH_PAGE}=require('../search-params.js');
 const DEFAULT_PAGE='https://xyq.cbg.163.com/cgi-bin/equipquery.py?act=show_overall_search_equip';
 // Electron includes the localized app name in HTTP User-Agent. Keep the native
@@ -44,7 +45,7 @@ function pageStateScript(){return `(()=>{
 // official origin can also be a normal redirect to the new marketplace.
 function checkPageAccess(location,state){
  const account=location.pathname==='/cgi-bin/login.py'&&location.searchParams.get('act')==='show_mbauth';
- const loginPage=location.pathname==='/cgi-bin/show_login.py'||(location.origin==='https://xyq-web.cbg.163.com'&&location.pathname==='/web/show_login');
+ const loginPage=location.pathname==='/cgi-bin/show_login.py'||isOfficialLoginPage(location);
  const login=loginPage||state?.login;
  const code=state?.security||(account?'MIBAO_AUTH':state?.captcha?'CAPTCHA_AUTH':login?'LOGIN_TIMEOUT':'');
  if(code){

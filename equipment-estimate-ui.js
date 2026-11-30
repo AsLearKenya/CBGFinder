@@ -21,7 +21,10 @@ function loadMaterialStage(serverId,family,roleIds){
    materialPriceState.record={...result,servers,errors};
   }
   if(result.errors?.length)throw Error(result.errors[0].message);
- })().finally(()=>{
+ })().catch(error=>{
+  if(/登录状态已失效|登录已过期|登录超时/.test(error.message))void loadRoles();
+  throw error;
+ }).finally(()=>{
   materialStages.delete(key);materialPriceState.loading=materialStages.size>0;
   if(page==='materials')render();else updateActivityStatus();
  });

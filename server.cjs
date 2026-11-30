@@ -28,6 +28,11 @@ function loginExpiryReason(text,status){
  return /登[录陆](?:已过期|过期|超时|状态已失效)|session.*expired/i.test(message)?'搜索接口提示登录过期':'';
 }
 function isSessionTimeout(text,status){return Boolean(loginExpiryReason(text,status));}
+function canAutomaticallyLogin(role,queue,attempted){
+ return !attempted.has(role.id)&&!role.collectionOnly&&!role.refreshing&&!queue.active&&!queue.queued&&
+  /^(?:登录状态已失效：|登录已过期，请在官方窗口重新登录$)/.test(queue.blocked)&&
+  !/MIBAO_AUTH|OTP_AUTH|CAPTCHA_AUTH|ACCOUNT_RESTRICTED|冻结|验证码|安全验证/.test(`${queue.blocked} ${role.lastError||''} ${role.verificationError||''}`);
+}
 function isCaptchaResponse(text){
  const source=String(text||'').trim();
  try{
@@ -78,7 +83,7 @@ function createServer({upstreamFetch=globalThis.fetch,officialFetch=(roleId,url,
    try{const id=pathname.split('/').pop(),response=await upstreamFetch('https://cbg-xyq.res.netease.com/images/bigface/'+id+'.gif',{signal:AbortSignal.timeout(12000)});if(!response.ok||!/^image\//i.test(response.headers.get('content-type')||''))throw Error('头像不可用');const body=Buffer.from(await response.arrayBuffer());if(body.length>2*1024*1024)throw Error('头像过大');res.writeHead(200,{'Content-Type':response.headers.get('content-type'),'Cache-Control':'public, max-age=86400','X-Content-Type-Options':'nosniff'});res.end(body);}catch{send(res,502,'角色头像加载失败');}return;
   }
   if(req.method==='GET'&&(pathname==='/'||files.has(pathname))){try{const file=pathname==='/'?'index.html':files.get(pathname);const body=await fs.readFile(path.join(__dirname,file));res.writeHead(200,{'Content-Type':contentTypes[path.extname(file)],'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'});res.end(body);}catch{send(res,500,'无法读取页面文件');}return;}
-  if(req.method==='GET'&&['/api/roles','/api/activity'].includes(pathname)){try{json(res,200,pathname==='/api/roles'?{roles:(await roleManager.list()).map(role=>({...role,requestPolicy:SearchPolicy,requestQueue:requestGate.snapshot(role.id)})),officialVerificationWindow:!!browserVerification}:{events:await roleManager.events()});}catch(error){json(res,500,{message:error.message});}return;}
+  if(req.method==='GET'&&['/api/roles','/api/activity'].includes(pathname)){try{json(res,200,pathname==='/api/roles'?{roles:(await roleManager.list()).map(role=>{const requestQueue=requestGate.snapshot(role.id);return {...role,requestPolicy:SearchPolicy,requestQueue,canAutomaticallyLogin:canAutomaticallyLogin(role,requestQueue,automaticLoginAttempts)};}),officialVerificationWindow:!!browserVerification}:{events:await roleManager.events()});}catch(error){json(res,500,{message:error.message});}return;}
   if(req.method!=='POST'||!pathname.startsWith('/api/')){send(res,404,'Not found');return;}
   if(req.headers.origin!==`http://${expectedHost}`||!/^application\/json(?:;|$)/i.test(req.headers['content-type']||'')){send(res,403,'只接受当前本地页面的请求');return;}
   if(pathname==='/api/material-prices/custom'){
@@ -94,8 +99,8 @@ function createServer({upstreamFetch=globalThis.fetch,officialFetch=(roleId,url,
    const write=value=>{if(!res.destroyed)res.write(JSON.stringify(value)+'\n');};
    try{const input=await readJson(req,8*1024*1024);if(streaming){res.writeHead(200,{'Content-Type':'application/x-ndjson; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.flushHeaders?.();}const result=await (pathname==='/api/pet-equipment-valuation'?petEquipmentEstimator:pathname==='/api/yupo-valuation'?yupoEstimator:pathname==='/api/lingshi-valuation'?lingshiEstimator:estimator).estimate(input,{signal:controller.signal,onRequest:row=>{logs.push(row);if(streaming&&input.task?.requestPriority==='interactive')write({type:'progress',result:{version:require('./equipment-valuation.js').COMPARISON_VERSION,group:input.group,items:[],stage:row.message,partial:true,complete:false}});},...(streaming?{onProgress:result=>write({type:'progress',result})}:{})});if(streaming){write({type:'result',result});res.end();}else json(res,200,result);}catch(error){if(!res.destroyed){const result={message:controller.signal.aborted?'估价已取消或超时':error.message,logs};if(streaming&&res.headersSent){write({type:'error',...result});res.end();}else json(res,400,result);}}finally{clearTimeout(timer);}return;
   }
-  if(['/api/verification/window/open','/api/verification/window/finish'].includes(pathname)){
-   try{if(!browserVerification)throw Error('当前服务未启用官方验证窗口，请使用 npm start 启动');const input=await readJson(req);if(typeof input?.roleId!=='string'||!input.roleId||input.roleId.length>100)throw Error('请选择角色');json(res,200,await browserVerification[pathname.endsWith('/open')?'open':'finish'](input));}catch(error){json(res,400,{message:error.message});}return;
+  if(['/api/verification/window/open','/api/verification/window/finish','/api/verification/window/status'].includes(pathname)){
+   try{if(!browserVerification)throw Error('当前服务未启用官方验证窗口，请使用 npm start 启动');const input=await readJson(req);if(typeof input?.roleId!=='string'||!input.roleId||input.roleId.length>100)throw Error('请选择角色');json(res,200,await browserVerification[pathname.split('/').at(-1)](input));}catch(error){json(res,400,{message:error.message});}return;
   }
   if(pathname==='/api/item-status'){try{json(res,200,await getItemStatus(await readJson(req),{userAgent:req.headers['user-agent']||'Mozilla/5.0'}));}catch(error){json(res,400,{message:error.message});}return;}
   if(pathname==='/api/item-collect'){
@@ -232,15 +237,20 @@ function createServer({upstreamFetch=globalThis.fetch,officialFetch=(roleId,url,
  let refreshTimer=null;
  server.on('listening',()=>{if(roleManager.tick){refreshTimer=setInterval(()=>{void roleManager.tick().catch(()=>{});},1000);refreshTimer.unref();void roleManager.tick().catch(()=>{});}});
  server.on('close',()=>{widgetServer?.close();for(const id of verification.flows.keys())verification.clear(id);if(refreshTimer)clearInterval(refreshTimer);});
- const browserVerifications=new Map();
- server.beginBrowserVerification=async roleId=>{
-  if(roleManager.verifying?.has(roleId)||roleManager.refreshing?.has(roleId)||requestGate.snapshot(roleId).active)throw Error('请等待该角色当前操作结束');
+ const browserVerifications=new Map(),automaticLoginAttempts=new Set();
+ server.beginBrowserVerification=async (roleId,{automaticLogin=false}={})=>{
+  const role=await roleManager.get(roleId),queue=requestGate.snapshot(roleId);
+  if(roleManager.verifying?.has(roleId)||roleManager.refreshing?.has(roleId)||queue.active||browserVerifications.has(roleId))throw Error('请等待该角色当前操作结束');
+  if(automaticLogin){
+   if(!role.password||!canAutomaticallyLogin(role,queue,automaticLoginAttempts)||browserVerifications.size)return null;
+   automaticLoginAttempts.add(roleId);
+  }
   roleManager.verifying?.add(roleId);const previous=requestGate.snapshot(roleId).blocked;requestGate.block(roleId,'官方验证窗口已打开，请在窗口中完成验证');
-  try{const role=await roleManager.get(roleId);if(browserVerifications.has(roleId))throw Error('该角色已有验证窗口');browserVerifications.set(roleId,previous);return {version:role.cookieVersion||0,cookies:role.cookies.map(c=>({...c}))};}catch(error){roleManager.verifying?.delete(roleId);if(previous)requestGate.block(roleId,previous);else requestGate.resume(roleId);throw error;}
+  try{const cookies=role.cookies.map(c=>({...c}));browserVerifications.set(roleId,previous);return {version:role.cookieVersion||0,cookies};}catch(error){roleManager.verifying?.delete(roleId);if(previous)requestGate.block(roleId,previous);else requestGate.resume(roleId);throw error;}
  };
  server.endBrowserVerification=(roleId,{allowCollectionRetry=false,verifiedSearch=false}={})=>{
   if(!browserVerifications.has(roleId))return;const previous=browserVerifications.get(roleId);browserVerifications.delete(roleId);roleManager.verifying?.delete(roleId);verificationCheckTimes.delete(roleId);
-  if(allowCollectionRetry||verifiedSearch)requestGate.resume(roleId);else requestGate.block(roleId,previous||'官方验证窗口已关闭，请尝试请求确认验证状态');
+  if(allowCollectionRetry||verifiedSearch){automaticLoginAttempts.delete(roleId);requestGate.resume(roleId);}else requestGate.block(roleId,previous||'官方验证窗口已关闭，请尝试请求确认验证状态');
  };
  server.isVerificationWindowUrl=value=>{try{const url=new URL(value),address=widgetServer?.address();return !!address&&url.origin===`http://127.0.0.1:${address.port}`&&url.pathname==='/verification.html'&&!url.search&&[...verification.flows.keys()].some(id=>url.hash==='#'+id);}catch{return false;}};
  return server;

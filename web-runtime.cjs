@@ -27,14 +27,15 @@ async function startWebRuntime(){
   Menu.setApplicationMenu(Menu.buildFromTemplate([{label:'编辑',submenu:[{role:'undo'},{role:'redo'},{type:'separator'},{role:'cut'},{role:'copy'},{role:'paste'},{role:'selectAll'}]}]));
   const {RoleManager}=require('./auth/roles.cjs'),{createServer}=require('./server.cjs');
   login=require('./desktop/browser-login.cjs').createBrowserLogin({BrowserWindow,session});
-  const roles=new RoleManager({auth:login,directory}),closed=new Map();
+  const roles=new RoleManager({auth:login,directory});
   client=require('./desktop/official-client.cjs').createOfficialClient({BrowserWindow,session,roles});
   const browserVerification={
-   async open(input){const result=await windows.open(input);closed.delete(input.roleId);return result;},
-   async finish(input){if(windows.flows.has(input?.roleId))return windows.finish(input);const previous=closed.get(input?.roleId);if(previous&&Date.now()-previous.at<1800000){closed.delete(input.roleId);if(previous.error)throw Error(previous.error);return {ok:previous.ok,verifiedSearch:previous.verifiedSearch,message:previous.message};}throw Error('验证窗口已关闭，请点击“尝试请求”确认状态');}
+   open:input=>windows.open(input),
+   finish:input=>windows.finish(input),
+   status:input=>windows.status(input)
   };
   server=createServer({roleManager:roles,officialFetch:client.fetch,removeOfficialSession:client.remove,browserVerification});
-  windows=require('./desktop/verification-session.cjs').createVerificationWindows({BrowserWindow,session,roles,server,officialClient:client,onClosed:value=>{if(closed.size>=100)closed.delete(closed.keys().next().value);closed.set(value.roleId,{...value,at:Date.now()});}});
+  windows=require('./desktop/verification-session.cjs').createVerificationWindows({BrowserWindow,session,roles,server,officialClient:client});
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
   console.log(`打开 http://127.0.0.1:${port}，网页版已启用官方页面请求通道。按 Ctrl+C 停止。`);
  }catch(error){console.error(error.code==='EADDRINUSE'?`端口 ${port} 已被占用，请先停止旧的本地服务。`:error.message);app.exit(1);}
